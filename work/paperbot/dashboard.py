@@ -475,30 +475,383 @@ def read_us_snapshot(path: Path = US_STATUS_PATH, *, now: float | None = None, p
 
 
 US_PAGE = r"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Paperbot 美股模拟实验</title>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paperbot · 美股模拟看板</title>
 <style>
-:root{color-scheme:dark;--bg:#101419;--surface:#181e26;--ink:#e5e9ee;--muted:#a7b0bd;--accent:#d6b36a;--line:#303944}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei UI","PingFang SC",sans-serif;font-size:15px;line-height:1.65}main{max-width:960px;margin:auto;padding:44px 24px 30px}header{display:flex;justify-content:space-between;align-items:start;gap:20px}h1{font-size:26px;font-weight:600;margin:0 0 4px}p{margin:0}a{color:var(--muted);text-underline-offset:4px}a:focus-visible{outline:2px solid var(--accent);outline-offset:5px}.muted{color:var(--muted)}.state{color:var(--accent);border:1px solid var(--line);padding:5px 12px;border-radius:20px;white-space:nowrap}.money{padding:35px 0 28px;border-bottom:1px solid var(--line)}.equity{font-size:58px;line-height:1.3;font-weight:500;letter-spacing:-1px;font-variant-numeric:tabular-nums}.currency{font-size:18px;color:var(--muted);margin-left:8px}.results{display:flex;gap:34px;margin-top:16px}.results strong{font-weight:500;font-size:23px;font-variant-numeric:tabular-nums}.results span{display:block;color:var(--muted);font-size:13px}.positive{color:#8dc6ae}.negative{color:#eea0a0}.details{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:30px}section{min-width:0}h2{font-size:17px;margin:0 0 16px;font-weight:600}.row{display:flex;justify-content:space-between;gap:20px;padding:9px 0;border-bottom:1px solid #252e38}.row span:first-child{color:var(--muted)}.row strong{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}.activity{background:var(--surface);padding:22px;border-radius:12px}.activity p{margin:7px 0}.notice{margin-top:18px;font-size:13px;color:var(--muted);max-width:64ch}footer{margin-top:30px;display:flex;justify-content:space-between;gap:18px;color:var(--muted);font-size:12px}.unavailable{color:var(--muted)}@media(max-width:620px){main{padding:26px 18px}header{display:block}.state{display:inline-block;margin-top:14px}.equity{font-size:44px}.details{grid-template-columns:1fr;gap:24px}.money{padding-top:26px}.results{gap:28px}footer{display:block}footer a{display:inline-block;margin-top:8px}}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
-.stock-section{margin-top:32px;padding-top:22px;border-top:1px solid var(--line)}.stock-list{white-space:pre-line;line-height:1.9;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.stock-section .muted{font-size:13px;margin-top:12px}
-</style></head><body><main>
-<header><div><h1>Paperbot 美股模拟实验</h1><p class="muted">虚拟本金 10,000 美元</p></div><span id="state" class="state" role="status">正在读取状态</span></header>
-<div class="money"><p class="muted">模拟账户总资产</p><div><span id="equity" class="equity">—</span><span class="currency">美元</span></div><div class="results"><div><strong id="profit">—</strong><span>累计盈亏 · 美元</span></div><div><strong id="return">—</strong><span>累计收益率</span></div></div></div>
-<div class="details"><section><h2>账户概况</h2><div class="row"><span>可用现金</span><strong id="cash">—</strong></div><div class="row"><span>当前持仓</span><strong id="positions">—</strong></div><div class="row"><span>待成交订单</span><strong id="orders">—</strong></div><div class="row"><span>观察开始时间</span><strong id="started">—</strong></div></section>
-<section class="activity"><h2>正在做什么</h2><p id="activity">正在读取行情和账户状态。</p><div class="row"><span>当前股票池</span><strong id="pool">—</strong></div><div class="row"><span>本批通过筛选</span><strong id="candidates">—</strong></div><p class="notice">通过筛选不等于买入。实际动作以独立风控和模拟订单记录为准；试运行不代表策略通过正式验收。</p></section></div>
-<section class="stock-section"><h2>持续分析</h2><p id="engineStatus" role="status">正在读取分析状态。</p><div id="analysisList" class="stock-list">分析记录待更新。</div><p id="analysisUpdated" class="muted">等待首次分析记录。</p><p class="muted">每轮检查最新扫描批次中最多 3 个候选，用已收盘的 15 分钟行情计算指标。DeepSeek 的独立复核列在下方；量化建议与实际成交分别记录。</p></section>
-<section class="stock-section"><h2>DeepSeek 复核</h2><p id="modelStatus" role="status">正在读取模型状态。</p><div id="modelList" class="stock-list">模型记录待更新。</div><p id="modelUpdated" class="muted">等待模型记录。</p><p class="muted">有新的有效行情时进行限额分析；休市停止定期调用。分析意见不代表预测或成交，风控保留否决权。</p></section>
-<section class="stock-section"><h2>当前持仓</h2><div id="holdingList" class="stock-list">正在读取持仓。</div><p id="holdingNote" class="muted">成本、参考现价及浮动盈亏来自模拟券商，供查看。</p></section>
-<section class="stock-section"><h2>最近买卖</h2><div id="tradeList" class="stock-list">正在读取成交记录。</div><p class="muted">显示最近 50 笔委托中的成交订单，最多 20 条；部分成交显示最近更新时间，不是逐笔撮合明细。</p></section>
-<p id="quality" class="notice">盈亏仅在账户记录通过核验后显示。</p><footer><span id="updated">等待首次更新</span><a href="/">查看 BTC 100 USDT 实验</a></footer></main>
+:root {
+  color-scheme: dark; --bg:#0b1220; --panel:#111c2d; --raised:#162338; --line:#283950;
+  --ink:#edf3ff; --muted:#a7b6cb; --accent:#9abaff; --up:#67dfb3; --down:#ff9ba8; --warn:#f1cd83;
+  font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.55}
+button,a {font:inherit;color:inherit}
+button {cursor:pointer}
+button:focus-visible,a:focus-visible,[tabindex]:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+button:disabled {opacity:.65;cursor:wait}
+a {text-decoration:none}
+h1,h2,h3,p,dl,dd {margin:0}
+.wrap {width:min(1440px,calc(100% - 64px));margin:auto}
+.top {background:#101a2a;border-bottom:1px solid var(--line)}
+.top .wrap {display:flex;align-items:center;min-height:64px;gap:36px}
+.brand {display:flex;align-items:center;gap:10px;font-size:19px;font-weight:700;white-space:nowrap;letter-spacing:-.02em}
+.brand-mark {display:grid;place-items:center;width:33px;height:33px;border-radius:7px;background:#b5caff;color:#14234b}
+nav {display:flex;align-items:center;gap:23px;color:var(--muted);white-space:nowrap}
+nav a:hover {color:var(--ink)}
+.top-right {margin-left:auto;display:flex;gap:12px;align-items:center;white-space:nowrap}
+.tag {display:inline-flex;align-items:center;gap:7px;padding:4px 9px;border:1px solid var(--line);border-radius:5px;color:var(--accent);font-size:12px;font-weight:600}
+.refresh {padding:7px 12px;border:1px solid #435b82;border-radius:5px;background:var(--raised)}
+.refresh:hover {background:#213657}
+main.wrap {padding:28px 0 34px}
+section[id] {scroll-margin-top:20px}
+.heading {display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin-bottom:19px}
+.heading h1 {font-size:clamp(25px,3.5vw,37px);letter-spacing:-.035em;line-height:1.15;margin-bottom:7px}
+.muted,.hint {color:var(--muted)}
+.hint {font-size:12px}
+.status-strip {display:flex;justify-content:space-between;gap:12px;align-items:center;background:#14243a;border:1px solid #2f4a71;border-left:3px solid var(--accent);border-radius:5px;padding:10px 13px;margin-bottom:15px}
+.status-strip[data-health="warning"] {border-left-color:var(--warn)}
+.status-strip[data-health="error"] {border-left-color:var(--down)}
+.status-text {display:flex;align-items:center;gap:10px}
+.status-dot {width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none}
+[data-health="warning"] .status-dot {background:var(--warn)}
+[data-health="error"] .status-dot {background:var(--down)}
+.metrics {display:grid;grid-template-columns:1.4fr 1.2fr 1.15fr .92fr .86fr .92fr;margin-bottom:21px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--panel)}
+.kpi {padding:14px 15px;min-width:0}
+.kpi + .kpi {border-left:1px solid var(--line)}
+.kpi.primary {background:#192942}
+.kpi dt,.stat dt {color:var(--muted);font-size:12px}
+.kpi dd {font-size:clamp(17px,2vw,27px);font-weight:690;line-height:1.25;margin-top:7px;overflow-wrap:anywhere}
+.number,dd,td {font-variant-numeric:tabular-nums}
+.positive {color:var(--up)} .negative {color:var(--down)}
+.workspace {display:grid;grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr);gap:17px;align-items:stretch}
+.panel {background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
+.panel-head {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:15px 17px 12px;border-bottom:1px solid var(--line)}
+.panel-head h2 {font-size:17px;font-weight:650;margin-bottom:2px}
+.panel-body {padding:14px 17px 17px}
+.tickers {display:flex;flex-wrap:wrap;gap:7px;min-height:23px;margin-bottom:12px}
+.ticker {padding:4px 10px;border:1px solid var(--line);border-radius:5px;background:transparent;color:var(--muted);font-weight:650}
+.ticker:hover {background:var(--raised);color:var(--ink)}
+.ticker[aria-pressed="true"] {background:#233a61;border-color:#597ab8;color:var(--ink)}
+.quote {display:flex;justify-content:space-between;gap:10px;align-items:center;background:#0e1727;border:1px solid var(--line);border-radius:6px;padding:11px 13px;margin-bottom:11px}
+.quote-title {font-size:13px;color:var(--accent);font-weight:650}
+.quote-value {font-size:28px;font-weight:690;letter-spacing:-.02em;line-height:1.25}
+.quote-meta {text-align:right;max-width:250px}
+.facts {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.stat {padding:9px 11px;border-bottom:1px solid var(--line);min-width:0}
+.stat:not(:nth-child(3n)) {border-right:1px solid var(--line)}
+.stat:nth-last-child(-n+3) {border-bottom:0}
+.stat dd {margin-top:2px;font-size:16px;font-weight:620;overflow-wrap:anywhere}
+.note {margin-top:11px;padding-left:10px;border-left:2px solid #425a82;color:var(--muted);font-size:12px}
+.ai .panel-head {background:#182742;border-radius:8px 8px 0 0}
+.ai-note {color:var(--muted);margin-top:12px;font-size:12px}
+.ai-card {margin-top:11px;padding:12px;border:1px solid #34496d;border-radius:6px;background:#132239}
+.ai-card h3 {font-size:15px;margin:3px 0 6px}
+.ai-card p {overflow-wrap:anywhere}
+.ai-detail {margin-top:9px;display:grid;gap:5px;color:var(--muted);font-size:12px}
+.ai-detail div {display:grid;grid-template-columns:75px 1fr;gap:7px}
+.ai-detail dd {overflow-wrap:anywhere}
+.ai-budget {margin-top:11px;border-top:1px solid var(--line);padding-top:9px;color:var(--muted);font-size:12px}
+.empty {padding:10px 0;color:var(--muted)}
+.activity {margin-top:17px;display:grid;grid-template-columns:1fr 1fr;gap:17px}
+.table-wrap {overflow:auto}
+table {border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}
+th {text-align:left;color:var(--muted);font-weight:500;background:#142034}
+th,td {padding:10px 12px;border-bottom:1px solid var(--line)}
+tbody tr:last-child td {border-bottom:0}
+td:first-child {font-weight:700;color:var(--accent)}
+td.empty-cell {font-weight:400;color:var(--muted);white-space:normal;padding:19px 13px}
+.scan {margin-top:17px}
+.scan .facts {grid-template-columns:repeat(4,minmax(0,1fr));border:0;border-radius:0}
+.scan .stat {border-bottom:0;border-right:1px solid var(--line)}
+.scan .stat:last-child {border-right:0}
+footer {margin-top:17px;color:var(--muted);font-size:12px}
+@media(max-width:970px) {
+  .wrap {width:calc(100% - 38px)}
+  .metrics {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .kpi:nth-child(4) {border-left:0}
+  .kpi:nth-child(n+4) {border-top:1px solid var(--line)}
+  nav {gap:15px}
+  .top .wrap {gap:23px}
+}
+@media(max-width:740px) {
+  .workspace,.activity {grid-template-columns:minmax(0,1fr)}
+  .top .wrap {flex-wrap:wrap;gap:0;min-height:0;padding-top:11px}
+  nav {order:2;width:100%;overflow:auto;padding:9px 0;gap:20px}
+  .top-right {gap:7px}
+  main.wrap {padding-top:20px}
+  .heading {align-items:flex-start;flex-direction:column;gap:5px}
+  .status-strip {align-items:flex-start;flex-direction:column;gap:4px}
+}
+@media(max-width:420px) {
+  .wrap {width:calc(100% - 24px)}
+  .kpi {padding:11px 8px}
+  .panel-head,.panel-body {padding-left:11px;padding-right:11px}
+  .quote-value {font-size:23px}
+  th,td {padding:9px 7px}
+  #tradesTitle + .hint {overflow-wrap:anywhere}
+  #tradeList td:last-child {white-space:normal;min-width:57px}
+  .stat {padding:8px 7px}
+  .scan .facts {grid-template-columns:1fr 1fr}
+  .scan .stat:nth-child(-n+2) {border-bottom:1px solid var(--line)}
+  .scan .stat:nth-child(2) {border-right:0}
+}
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="/us" aria-label="Paperbot 美股看板首页"><span class="brand-mark" aria-hidden="true">
+    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 19h18M5 14l4-4 4 2 6-7m-4 0h4v4"/></svg>
+  </span>Paperbot</a>
+  <nav aria-label="看板导航"><a href="#overview">账户总览</a><a href="#stocks">股票</a><a href="#ai">AI 分析</a><a href="#activity">交易记录</a></nav>
+  <div class="top-right"><span class="tag">模拟盘</span><button type="button" class="refresh" id="refresh">刷新数据</button></div>
+</div></header>
+<main class="wrap" id="overview">
+  <div class="heading"><div><h1>美股模拟看板</h1><p class="muted">跟踪组合表现、量化信号与 DeepSeek 复核</p></div><span class="hint" id="started">运行起点 —</span></div>
+  <div class="status-strip" id="statusStrip" data-health="warning">
+    <div class="status-text"><span class="status-dot" aria-hidden="true"></span><strong id="state" role="status">正在读取状态</strong></div>
+    <span id="updated" class="hint">每 10 秒更新</span>
+  </div>
+  <dl class="metrics" aria-label="模拟账户指标">
+    <div class="kpi primary"><dt>总资产 · USD</dt><dd id="equity">—</dd></div>
+    <div class="kpi"><dt>累计盈亏 · USD</dt><dd id="profit">—</dd></div>
+    <div class="kpi"><dt>现金余额 · USD</dt><dd id="cash">—</dd></div>
+    <div class="kpi"><dt>累计收益率</dt><dd id="return">—</dd></div>
+    <div class="kpi"><dt>当前持仓</dt><dd id="positions">—</dd></div>
+    <div class="kpi"><dt>未结订单</dt><dd id="orders">—</dd></div>
+  </dl>
+  <div class="workspace">
+    <section class="panel" id="stocks" aria-labelledby="stocksTitle">
+      <div class="panel-head"><div><h2 id="stocksTitle">股票详情</h2><p class="hint">点击股票代码查看行情与指标</p></div><span class="tag">IEX · 15 分钟 K 线</span></div>
+      <div class="panel-body">
+        <div class="tickers" id="tickerList" aria-label="选择股票"><span class="hint">正在读取股票</span></div>
+        <div class="quote"><div><div class="quote-title" id="symbol">—</div><div class="quote-value number" id="lastPrice">—</div></div><div class="quote-meta hint"><div id="priceSource">价格待更新</div><div id="barTime">—</div></div></div>
+        <dl class="facts">
+          <div class="stat"><dt>快线 SMA · USD</dt><dd id="smaFast">—</dd></div><div class="stat"><dt>慢线 SMA · USD</dt><dd id="smaSlow">—</dd></div><div class="stat"><dt>RSI</dt><dd id="rsi">—</dd></div>
+          <div class="stat"><dt>动量</dt><dd id="momentum">—</dd></div><div class="stat"><dt>15 分钟波动率</dt><dd id="volatility">—</dd></div><div class="stat"><dt>量比</dt><dd id="volumeRatio">—</dd></div>
+        </dl>
+        <p class="note" id="quantStatus">等待量化分析记录</p>
+      </div>
+    </section>
+    <section class="panel ai" id="ai" aria-labelledby="aiTitle">
+      <div class="panel-head"><div><h2 id="aiTitle">AI 分析</h2><p class="hint">复核依据、数据时间与风控约束</p></div><span class="tag">DeepSeek</span></div>
+      <div class="panel-body">
+        <p class="hint" id="modelStatus">正在读取模型状态</p>
+        <div id="modelList" aria-label="当前股票的模型复核"><p class="empty">等待模型复核记录</p></div>
+        <div class="ai-budget" id="modelBudget">调用额度待更新</div>
+        <p class="ai-note">模型建议用于分析。实际委托和成交以模拟券商记录为准。</p>
+      </div>
+    </section>
+  </div>
+  <div class="activity" id="activity">
+    <section class="panel" aria-labelledby="holdingsTitle">
+      <div class="panel-head"><div><h2 id="holdingsTitle">当前持仓</h2><p class="hint" id="holdingNote">持仓与浮动盈亏 · USD</p></div></div>
+      <div class="table-wrap" tabindex="0" aria-label="当前持仓表"><table>
+        <thead><tr><th scope="col">股票</th><th scope="col">股数</th><th scope="col">均价</th><th scope="col">参考价</th><th scope="col">市值</th><th scope="col">浮盈亏</th></tr></thead>
+        <tbody id="holdingList"><tr><td colspan="6" class="empty-cell">等待账户快照</td></tr></tbody>
+      </table></div>
+    </section>
+    <section class="panel" aria-labelledby="tradesTitle">
+      <div class="panel-head"><div><h2 id="tradesTitle">近期模拟成交</h2><p class="hint" id="orderNote">等待委托数据</p></div></div>
+      <div class="table-wrap" tabindex="0" aria-label="近期模拟成交表"><table>
+        <thead><tr><th scope="col">股票</th><th scope="col">方向</th><th scope="col">股数</th><th scope="col">成交均价</th><th scope="col">状态</th><th scope="col">时间</th></tr></thead>
+        <tbody id="tradeList"><tr><td colspan="6" class="empty-cell">等待成交记录</td></tr></tbody>
+      </table></div>
+    </section>
+  </div>
+  <section class="panel scan" aria-labelledby="scanTitle">
+    <div class="panel-head"><div><h2 id="scanTitle">行情扫描</h2><p class="hint" id="scanStatus">等待扫描状态</p></div><span class="tag">Alpaca IEX</span></div>
+    <dl class="facts"><div class="stat"><dt>股票池</dt><dd id="pool">—</dd></div><div class="stat"><dt>本轮已检查</dt><dd id="checked">—</dd></div><div class="stat"><dt>本轮候选</dt><dd id="candidates">—</dd></div><div class="stat"><dt>扫描时间</dt><dd id="scanTime">—</dd></div></dl>
+  </section>
+  <footer id="quality">所有时间为北京时间 · 资金来自虚拟账户 · 报价按来源和时间显示</footer>
+</main>
 <script>
-const $=id=>document.getElementById(id),money=n=>typeof n==='number'&&Number.isFinite(n)?n.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}):'—',date=n=>typeof n==='number'?new Date(n*1000).toLocaleString('zh-CN'):'—';
-function clearMetrics(){for(const id of ['equity','profit','return','cash','positions','orders'])$(id).textContent='—';$('profit').className='unavailable';$('return').className='unavailable';$('holdingList').textContent='持仓状态待更新。';$('tradeList').textContent='成交记录待更新。';$('analysisList').textContent='分析记录待更新。';$('engineStatus').textContent='分析状态待更新。';$('analysisUpdated').textContent='等待连接恢复。';$('modelList').textContent='模型记录待更新。';$('modelStatus').textContent='模型状态待更新。';$('modelUpdated').textContent='等待连接恢复。'}
-function paintAnalysis(a){if(!a||a.status==='unavailable')return;$('engineStatus').textContent=a.status==='market_closed'?'美股休市，服务保持在线。':'量化分析服务运行中，实际执行另行核验。';const reasons={insufficient_bars:'完整行情数量不足，等待指标预热。',input_unavailable:'本轮行情读取失败，等待重试。',invalid_or_stale_bars:'行情缺失或过期，已阻止使用。'};$('analysisList').textContent=(a.decisions||[]).map(d=>{if(!d.features)return d.symbol+'  ·  观望\n'+(reasons[d.reason]||'输入待核验。');const f=d.features,signal=d.entry_candidate?'满足入场规则':d.exit_candidate?'满足退出规则（需有持仓）':'继续观望';return d.symbol+'  ·  '+signal+'\nSMA '+money(f.sma_fast_usd)+' / '+money(f.sma_slow_usd)+'  ·  RSI '+money(f.rsi_sma)+'\n动量 '+money(f.momentum_fraction*100)+'%  ·  15 分钟波动率 '+money(f.volatility_15m_fraction*100)+'%\n量化候选仅供参考；实际动作见运行状态。\n分析时间 '+date(d.generated_at)}).join('\n\n')||(a.status==='market_closed'?'等待下一个正常交易时段。':'本批暂无可进入指标分析的候选。');$('analysisUpdated').textContent='服务最近检查：'+date(a.generated_at)+' · 观察规则不会冒充已成交订单。'}
-function paintModel(m){if(!m||m.status==='unavailable')return;const states={reviewed:'已收到并留档 DeepSeek 分析。',waiting_for_new_bar:'等待新的有效行情，避免重复调用。',market_closed:'美股休市，定期模型调用已暂停。',input_unavailable:'行情不足或过期，暂不请求模型。',rate_limited:'已达到本时段调用限制，稍后继续。',budget_exhausted:'今日调用额度已用完，下一天恢复。',model_unavailable:'本次模型响应未通过核验，保持观望。'};$('modelStatus').textContent=states[m.status]||'模型状态待更新。';$('modelList').textContent=(m.decisions||[]).map(r=>r.symbol+'  ·  '+(r.current_at_display?'收盘行情复核':'历史复核')+'  ·  '+({buy:'偏向买入',sell:'偏向卖出',hold:'观望'}[r.action]||'观望')+'\n'+r.reason+'\n行情截至 '+date(r.bar_ends_at)+'  ·  复核时间 '+date(r.reviewed_at)+'\n最终观望：'+(r.vetoes.includes('model_outside_candidate')?'模型意见与量化候选不一致。':'历史辅助意见，实际动作以风控及执行记录为准。')).join('\n\n')||'暂无通过核验的模型复核记录。';$('modelUpdated').textContent='今日已占用 '+m.attempts_today+' / '+m.daily_limit+' 次调用额度 · 最近检查 '+date(m.generated_at)}
-function paintStocks(d){if(!d.details_ok)return;$('positions').textContent=d.positions_count+' 只';$('orders').textContent=d.open_orders_count+' 笔';$('holdingList').textContent=d.holdings.length?d.holdings.map(h=>h.symbol+'  ·  '+h.quantity+' 股\n成本 '+money(h.average_cost_usd)+'  /  参考现价 '+money(h.reference_price_usd)+' 美元\n参考浮动盈亏 '+(h.unrealized_usd>0?'+':'')+money(h.unrealized_usd)+' 美元').join('\n\n'):'暂无持仓。';$('holdingNote').textContent=(d.holdings_limited?'仅显示前 20 只持仓。':'')+'成本、参考现价及浮动盈亏来自模拟券商，不作为下单报价。';$('tradeList').textContent=d.recent_trades.length?d.recent_trades.map(t=>(t.side==='buy'?'买入 ':'卖出 ')+t.symbol+'  ·  已成交 '+t.quantity+' 股\n均价 '+money(t.average_price_usd)+' 美元  ·  '+(t.status==='filled'?'全部成交':'部分成交')+'\n'+(t.time_kind==='filled_at'?'成交时间 ':'更新时间 ')+date(t.reported_at)).join('\n\n'):'最近 50 笔委托中暂无成交记录。'}
-function paint(d){clearMetrics();$('state').textContent=d.system_status||'状态暂时不可用';if(d.accounting_ok){$('equity').textContent=money(d.equity_usd);$('cash').textContent=money(d.cash_usd)+' 美元';$('profit').textContent=(d.profit_usd>0?'+':'')+money(d.profit_usd);$('return').textContent=(d.return_pct>0?'+':'')+money(d.return_pct)+'%';for(const [id,n] of [['profit',d.profit_usd],['return',d.return_pct]])$(id).className=n>0?'positive':n<0?'negative':'';$('positions').textContent=d.positions_count+' 只';$('orders').textContent=d.open_orders_count+' 笔'}paintStocks(d);paintAnalysis(d.analysis);paintModel(d.model);const s=d.scan||{};$('pool').textContent=Number.isInteger(s.pool_size)?s.pool_size.toLocaleString('zh-CN')+' 只':'—';$('candidates').textContent=Number.isInteger(s.candidate_count)?s.candidate_count+' 只':'—';$('activity').textContent=s.status==='ok'?'正在分批扫描行情，记录筛选结果。':s.status==='market_closed'?'美股当前休市，继续观察账户和运行状态。':'行情待更新，暂不生成交易信号。';$('started').textContent=date(d.observing_started_at);$('quality').textContent=d.accounting_ok?'账户已核验。当前为虚拟资金，尚未产生本项目的美股成交。':'账户或记录暂未通过核验，盈亏待确认。';$('updated').textContent='最近记录：'+date(d.observed_at)+' · 每 10 秒刷新'}
-function paintPilot(d){if(d.phase!=='experimental_pilot')return;$('started').textContent=date(d.paper_started_at);$('activity').textContent=d.system_status||'试运行状态待更新';$('quality').textContent=d.accounting_ok?'纯模拟试运行。上方为最近一次已对账的资金和持仓；策略绩效尚未通过正式验收。':'试运行中的账户或订单待对账，暂不显示盈亏。';$('updated').textContent='最近执行检查：'+date(d.observed_at)+' · 网页每 10 秒刷新';}
-async function refresh(){try{const r=await fetch('/api/us/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error('unavailable');const d=await r.json();paint(d);paintPilot(d)}catch(e){clearMetrics();$('state').textContent='连接中断，状态待更新';$('quality').textContent='暂时无法取得新记录，已隐藏旧的资金数字。';$('pool').textContent='—';$('candidates').textContent='—';$('activity').textContent='等待连接恢复。'}}refresh();setInterval(refresh,10000);
-</script></body></html>"""
+const $ = id => document.getElementById(id);
+const finite = value => typeof value === 'number' && Number.isFinite(value);
+const decimals = new Intl.NumberFormat('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
+const integers = new Intl.NumberFormat('zh-CN');
+const shares = new Intl.NumberFormat('zh-CN', {maximumFractionDigits:6});
+const quantity = value => finite(value) ? shares.format(value) : '—';
+const dateTime = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+const money = value => finite(value) ? decimals.format(value) : '—';
+const count = value => Number.isInteger(value) && value >= 0 ? integers.format(value) : '—';
+const signed = (value, suffix='') => finite(value) ? (value > 0 ? '+' : '') + money(value) + suffix : '—';
+const timestamp = value => finite(value) && value > 0 && value < 8e12 ? dateTime.format(value * 1000) : '—';
+const text = (id,value) => { $(id).textContent = value; };
+const make = (tag,value,className) => {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (value != null) element.textContent = value;
+  return element;
+};
+const tone = value => value > 0 ? 'positive' : value < 0 ? 'negative' : '';
+const list = rows => Array.isArray(rows) ? rows : [];
+const actionLabels = {buy:'倾向买入',sell:'倾向卖出',hold:'观望'};
+const vetoLabels = {strategy_not_accepted:'策略尚待验收',execution_not_enabled:'分析流程无执行权限',
+  model_outside_candidate:'模型建议超出量化候选',model_not_configured:'量化观察独立运行'};
+const modelStates = {reviewed:'已生成复核记录',waiting_for_new_bar:'等待新一根有效 K 线',
+  market_closed:'休市 · 定期复核暂停',input_unavailable:'行情不足或过期',
+  rate_limited:'本时段已达调用上限',budget_exhausted:'今日调用额度已用完',
+  model_unavailable:'本轮模型响应未通过核验'};
+const quantReasons = {insufficient_bars:'行情样本不足，等待指标预热',input_unavailable:'本轮行情暂不可用',
+  invalid_or_stale_bars:'行情缺失或过期',rules_evaluated:'量化规则已评估'};
+let selected = null;
+let latest = {};
+let busy = false;
+function table(id, rows, empty) {
+  const target = $(id);
+  if (!rows.length) {
+    const tr = make('tr');
+    const cell = make('td',empty,'empty-cell');
+    cell.colSpan = 6;
+    tr.append(cell);
+    target.replaceChildren(tr);
+    return;
+  }
+  target.replaceChildren(...rows.map(values => {
+    const tr = make('tr');
+    values.forEach(value => tr.append(Array.isArray(value) ? make('td',value[0],value[1]) : make('td',value)));
+    return tr;
+  }));
+}
+function paintStocks(d) {
+  const valid = d.details_ok === true;
+  const holdings = valid ? list(d.holdings) : [];
+  const trades = valid ? list(d.recent_trades) : [];
+  table('holdingList',holdings.map(h => [
+    h.symbol,quantity(h.quantity),money(h.average_cost_usd),money(h.reference_price_usd),
+    money(finite(h.quantity) && finite(h.reference_price_usd) ? h.quantity * h.reference_price_usd : null),[signed(h.unrealized_usd),tone(h.unrealized_usd)]
+  ]), valid ? '当前没有模拟持仓' : '持仓暂待核验');
+  text('holdingNote',valid && d.holdings_limited ? '仅展示快照提供的前 20 只持仓 · USD' : '成本、参考价与浮动盈亏 · USD');
+  table('tradeList',trades.map(t => [
+    t.symbol,t.side === 'buy' ? '买入' : '卖出',quantity(t.quantity),money(t.average_price_usd),
+    t.status === 'filled' ? '全部成交' : '部分成交',timestamp(t.reported_at) + (t.time_kind === 'filled_at' ? '' : ' 更新')
+  ]), valid ? '当前记录范围内暂无模拟成交' : '成交记录暂待核验');
+  const openCount = valid ? d.open_orders_count : null;
+  const orders = openCount === 0 ? '当前无未结订单' : Number.isInteger(openCount) ?
+    '未结订单 ' + count(openCount) + ' 笔 · 仅有数量' : '未结订单待核验';
+  text('orderNote',orders + (valid && d.history_window_limited ? ' · 成交仅展示最近记录' : ''));
+}
+function paintModel(model, symbol) {
+  const m = model || {};
+  text('modelStatus',modelStates[m.status] || '模型状态待更新');
+  text('modelBudget',Number.isInteger(m.attempts_today) ? '今日调用 ' + count(m.attempts_today) + ' / ' + count(m.daily_limit) + ' 次 · ' + timestamp(m.generated_at) : '调用额度待更新');
+  const rows = list(m.decisions);
+  const row = symbol ? rows.find(r => r.symbol === symbol) : rows[0];
+  const target = $('modelList');
+  if (!row) {
+    target.replaceChildren(make('p',symbol ? symbol + ' 暂无模型复核' : '暂无可展示的模型复核','empty'));
+    return;
+  }
+  const card = make('article',null,'ai-card');
+  const detail = make('dl',null,'ai-detail');
+  const vetoes = list(row.vetoes).map(v => vetoLabels[v]).filter(Boolean).join('、');
+  const context = row.current_at_display === true ? '近期收盘线复核' :
+    row.context === 'historical_review' ? '历史复核' : '较早的收盘线复核';
+  for (const [key,value] of [
+    ['行情时间',timestamp(row.bar_ends_at)],
+    ['复核时间',timestamp(row.reviewed_at)],['模型',row.model || '—'],['风控约束',vetoes || '—']
+  ]) {
+    const item = make('div');
+    item.append(make('dt',key),make('dd',value));
+    detail.append(item);
+  }
+  card.append(make('div',context,'hint'),make('h3',row.symbol + ' · ' + (actionLabels[row.action] || '观望')),make('p',row.reason),detail);
+  target.replaceChildren(card);
+}
+function paintSymbol(d) {
+  const a = d.analysis || {};
+  const rows = list(a.decisions);
+  const positions = d.details_ok === true ? list(d.holdings) : [];
+  const symbols = [...new Set([...positions,...rows,...list(d.model?.decisions)].map(item => item.symbol).filter(Boolean))];
+  if (!symbols.includes(selected)) selected = symbols[0] || null;
+  const tickerList = $('tickerList');
+  if (tickerList.dataset.symbols !== JSON.stringify(symbols)) {
+    tickerList.dataset.symbols = JSON.stringify(symbols);
+    const buttons = symbols.map(s => {
+      const button = make('button',s,'ticker');
+      button.type = 'button';
+      button.addEventListener('click',() => { selected = s; paintSymbol(latest); });
+      return button;
+    });
+    tickerList.replaceChildren(...(buttons.length ? buttons : [make('span','本轮暂无股票快照','hint')]));
+  }
+  for (const button of tickerList.children) {
+    if (button.tagName === 'BUTTON') button.setAttribute('aria-pressed',String(button.textContent === selected));
+  }
+  const row = rows.find(item => item.symbol === selected);
+  const holding = positions.find(item => item.symbol === selected);
+  const f = row?.features || {};
+  const price = finite(f.last_price_usd) ? f.last_price_usd : holding?.reference_price_usd;
+  text('symbol',selected || '股票待更新');
+  text('lastPrice',finite(price) ? '$' + money(price) : '—');
+  text('priceSource',finite(f.last_price_usd) ? '已收盘 K 线 · USD' : finite(price) ? '券商持仓参考价 · USD' : '暂无核验价格');
+  text('barTime',timestamp(finite(f.last_price_usd) ? row.bar_ends_at : holding ? d.observed_at : null));
+  text('smaFast',money(f.sma_fast_usd));
+  text('smaSlow',money(f.sma_slow_usd));
+  text('rsi',money(f.rsi_sma));
+  text('momentum',finite(f.momentum_fraction) ? signed(f.momentum_fraction * 100,'%') : '—');
+  text('volatility',finite(f.volatility_15m_fraction) ? money(f.volatility_15m_fraction * 100) + '%' : '—');
+  text('volumeRatio',finite(f.volume_ratio) ? money(f.volume_ratio) + '×' : '—');
+  const signal = row?.entry_candidate ? '入场候选' : row?.exit_candidate ? '退出候选' : '观望';
+  const quant = row ? (quantReasons[row.reason] || '量化状态待核验') + ' · ' + signal + ' · ' + timestamp(row.generated_at) :
+    a.status === 'market_closed' ? '美股休市 · 等待下一个交易时段' : '该股票暂无最新量化指标';
+  text('quantStatus',quant);
+  paintModel(d.model,selected);
+}
+function paint(d) {
+  latest = d;
+  const checked = d.accounting_ok === true;
+  const usableDetails = d.details_ok === true;
+  const scan = d.scan || {};
+  text('state',d.system_status || '状态暂时不可用');
+  $('statusStrip').dataset.health = checked ? 'ok' : 'warning';
+  text('updated','账户记录 ' + timestamp(d.observed_at) + ' · 每 10 秒更新');
+  text('started','运行起点 ' + timestamp(d.paper_started_at || d.observing_started_at));
+  text('equity',money(checked ? d.equity_usd : null));
+  text('cash',money(checked ? d.cash_usd : null));
+  for (const [id,value,suffix] of [['profit',d.profit_usd,''],['return',d.return_pct,'%']]) {
+    text(id,signed(checked ? value : null,suffix));
+    $(id).className = checked ? tone(value) : '';
+  }
+  text('positions',usableDetails || checked ? count(d.positions_count) : '—');
+  text('orders',usableDetails || checked ? count(d.open_orders_count) : '—');
+  text('pool',count(scan.pool_size));
+  text('checked',count(scan.checked_count));
+  text('candidates',count(scan.candidate_count));
+  text('scanTime',timestamp(scan.as_of));
+  text('scanStatus',scan.status === 'ok' ? '本轮扫描已记录 · 候选等待进一步评估' :
+    scan.status === 'market_closed' ? '美股休市 · 扫描随交易时段恢复' : '行情扫描暂待更新');
+  text('quality',(checked ? '账户已对账' : '资金数字等待对账') + ' · 北京时间 · 虚拟账户');
+  paintStocks(d);
+  paintSymbol(d);
+}
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  $('refresh').disabled = true;
+  try {
+    const response = await fetch('/api/us/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});
+    if (!response.ok) throw Error('unavailable');
+    const data = await response.json();
+    if (!data || data.mode !== 'paper') throw Error('unverified status');
+    paint(data);
+  } catch {
+    paint({system_status:'连接中断 · 等待状态更新'});
+    $('statusStrip').dataset.health = 'error';
+  } finally {
+    busy = false;
+    $('refresh').disabled = false;
+  }
+}
+$('refresh').addEventListener('click',refresh);
+refresh();
+setInterval(refresh,10000);
+</script>
+</body>
+</html>"""
 
 
 PAGE = r"""<!doctype html>

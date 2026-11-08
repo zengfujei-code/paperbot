@@ -140,60 +140,76 @@ class USStatusTests(unittest.TestCase):
         self.path.write_text('{"schema":1,"schema":1}',encoding='utf-8')
         self.assertEqual(dashboard.read_us_model(self.path,now=self.now)['status'],'unavailable')
 
-    @unittest.skipUnless(shutil.which('node'),'Node is only required for browser-script verification')
-    def test_browser_shows_model_reason_without_turning_it_into_a_fill_and_clears_on_failure(self):
+
+    def run_dashboard_script(self, assertions):
         from dashboard import US_PAGE
         script=re.search(r'<script>(.*?)</script>',US_PAGE,re.S).group(1)
         harness="""
 const vm=require('node:vm'),assert=require('node:assert/strict'),nodes=new Map();
-const node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',className:''});return nodes.get(id)};
-const c={document:{getElementById:node},fetch:async()=>{throw Error('offline')},AbortSignal:{timeout:()=>({})},setInterval:()=>{},console};
-vm.createContext(c);vm.runInContext(SOURCE,c);
-setTimeout(async()=>{vm.runInContext('paintModel('+JSON.stringify(VALUE)+')',c);
-assert.match(node('modelList').textContent,/AAPL/);assert.match(node('modelList').textContent,/历史复核/);
-assert.match(node('modelList').textContent,/量价尚未确认/);assert.doesNotMatch(node('tradeList').textContent,/AAPL/);
-await vm.runInContext('refresh()',c);assert.doesNotMatch(node('modelList').textContent,/AAPL/);
-console.log('MODEL_DISPLAY_AND_CLEAR_PASSED')},10);
-""".replace('SOURCE',json.dumps(script)).replace('VALUE',json.dumps(self.model_value(),ensure_ascii=True))
+class Element {
+  constructor(tag='div') {
+    this.tagName=tag.toUpperCase();this.dataset={};this.children=[];
+    this.listeners={};this.attributes={};this.content='';
+  }
+  get textContent() {return this.content+this.children.map(child=>child.textContent).join('');}
+  set textContent(value) {this.content=String(value);this.children=[];}
+  append(...children) {this.children.push(...children);}
+  replaceChildren(...children) {this.content='';this.children=children;}
+  addEventListener(type,callback) {this.listeners[type]=callback;}
+  setAttribute(name,value) {this.attributes[name]=value;}
+}
+const node=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id)};
+const context={document:{getElementById:node,createElement:tag=>new Element(tag)},
+  fetch:async()=>{throw Error('offline')},AbortSignal:{timeout:()=>({})},setInterval:()=>{}};
+vm.createContext(context);vm.runInContext(SOURCE,context);
+setImmediate(async()=>{/* ASSERTIONS */;console.log('DASHBOARD_ASSERTIONS_PASSED')});
+""".replace('SOURCE',json.dumps(script)).replace('/* ASSERTIONS */',assertions)
         result=subprocess.run(['node','-e',harness],capture_output=True,text=True,encoding='utf-8',timeout=10)
-        self.assertEqual(result.returncode,0,result.stderr);self.assertIn('MODEL_DISPLAY_AND_CLEAR_PASSED',result.stdout)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('DASHBOARD_ASSERTIONS_PASSED',result.stdout)
+
+    @unittest.skipUnless(shutil.which('node'),'Node is only required for browser-script verification')
+    def test_browser_shows_model_reason_without_turning_it_into_a_fill_and_clears_on_failure(self):
+        self.run_dashboard_script("""
+vm.runInContext('paintModel('+JSON.stringify(VALUE)+')',context);
+assert.match(node('modelList').textContent,/AAPL/);
+assert.match(node('modelList').textContent,/历史复核/);
+assert.match(node('modelList').textContent,/量价尚未确认/);
+assert.doesNotMatch(node('tradeList').textContent,/AAPL/);
+await vm.runInContext('refresh()',context);
+assert.doesNotMatch(node('modelList').textContent,/AAPL/);
+""".replace('VALUE',json.dumps(self.model_value(),ensure_ascii=True)))
 
     @unittest.skipUnless(shutil.which('node'),'Node is only required for browser-script verification')
     def test_browser_network_failure_clears_previously_displayed_money(self):
-        from dashboard import US_PAGE
-        script=re.search(r'<script>(.*?)</script>',US_PAGE,re.S).group(1)
-        harness="""
-const vm=require('node:vm'),assert=require('node:assert/strict');
-const nodes=new Map();const node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'10000',className:''});return nodes.get(id)};
-const context={document:{getElementById:node},fetch:async()=>{throw Error('fixture offline')},
-  AbortSignal:{timeout:()=>({})},setInterval:()=>{},console};
-vm.createContext(context);vm.runInContext(SOURCE,context);
-setTimeout(()=>{for(const id of ['equity','profit','return','cash','positions','orders'])assert.equal(node(id).textContent,'—');
-assert.match(node('state').textContent,/连接中断/);console.log('OFFLINE_CLEARS_VALUES')},10);
-""".replace('SOURCE',json.dumps(script))
-        result=subprocess.run(['node','-e',harness],capture_output=True,text=True,encoding='utf-8',timeout=10)
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertIn('OFFLINE_CLEARS_VALUES',result.stdout)
+        self.run_dashboard_script("""
+const ids=['equity','profit','return','cash','positions','orders'];
+for (const id of ids) node(id).textContent='10000';
+await vm.runInContext('refresh()',context);
+for (const id of ids) assert.equal(node(id).textContent,'—');
+assert.equal(node('statusStrip').dataset.health,'error');
+""")
 
     @unittest.skipUnless(shutil.which('node'),'Node is only required for browser-script verification')
     def test_browser_displays_actual_stock_rows_and_clears_them_after_failure(self):
-        from dashboard import US_PAGE
-        script=re.search(r'<script>(.*?)</script>',US_PAGE,re.S).group(1)
-        harness="""
-const vm=require('node:vm'),assert=require('node:assert/strict');const nodes=new Map();
-const node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',className:''});return nodes.get(id)};
-const context={document:{getElementById:node},fetch:async()=>{throw Error('offline')},
- AbortSignal:{timeout:()=>({})},setInterval:()=>{},console};vm.createContext(context);vm.runInContext(SOURCE,context);
-setTimeout(async()=>{vm.runInContext(`paint({details_ok:true,positions_count:1,open_orders_count:0,
+        self.run_dashboard_script("""
+const snapshot={details_ok:true,positions_count:1,open_orders_count:0,
  holdings:[{symbol:'AAPL',quantity:2,average_cost_usd:200,reference_price_usd:202,unrealized_usd:4}],
- recent_trades:[{symbol:'AAPL',side:'buy',quantity:2,average_price_usd:200,reported_at:1700000000,time_kind:'filled_at',status:'filled'}]})`,context);
- assert.match(node('holdingList').textContent,/AAPL/);assert.match(node('holdingList').textContent,/200.00/);
- assert.match(node('tradeList').textContent,/买入/);await vm.runInContext('refresh()',context);
- assert.doesNotMatch(node('holdingList').textContent,/AAPL/);assert.doesNotMatch(node('tradeList').textContent,/AAPL/);
- console.log('STOCK_ROWS_AND_FAILURE_PASSED')},10);
-""".replace('SOURCE',json.dumps(script))
-        result=subprocess.run(['node','-e',harness],capture_output=True,text=True,encoding='utf-8',timeout=10)
-        self.assertEqual(result.returncode,0,result.stderr);self.assertIn('STOCK_ROWS_AND_FAILURE_PASSED',result.stdout)
+ recent_trades:[{symbol:'AAPL',side:'buy',quantity:2,average_price_usd:200,reported_at:1700000000,time_kind:'filled_at',status:'filled'}],
+ analysis:{decisions:[{symbol:'MSFT',features:{last_price_usd:410.25,volume_ratio:1.2}}]}};
+vm.runInContext('paint('+JSON.stringify(snapshot)+')',context);
+assert.match(node('holdingList').textContent,/AAPL/);
+assert.match(node('holdingList').textContent,/200.00/);
+assert.match(node('tradeList').textContent,/买入/);
+assert.equal(node('symbol').textContent,'AAPL');
+node('tickerList').children[1].listeners.click();
+assert.equal(node('symbol').textContent,'MSFT');
+assert.equal(node('lastPrice').textContent,'$410.25');
+assert.equal(node('volumeRatio').textContent,'1.20×');
+await vm.runInContext('refresh()',context);
+for (const id of ['holdingList','tradeList','tickerList']) assert.doesNotMatch(node(id).textContent,/AAPL|MSFT/);
+assert.equal(node('lastPrice').textContent,'—');
+""")
 
 
 if __name__=='__main__': unittest.main()
