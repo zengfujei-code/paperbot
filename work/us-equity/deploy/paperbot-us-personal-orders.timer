@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the Paperbot private broker order snapshot
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=45s
+AccuracySec=2s
+Unit=paperbot-us-personal-orders.service
+
+[Install]
+WantedBy=timers.target

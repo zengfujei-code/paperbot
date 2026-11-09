@@ -46,6 +46,21 @@ class PilotDashboardTests(unittest.TestCase):
         self.value['open_orders_count']=0
         self.assertEqual(self.read()['open_orders'],[])
 
+    def test_broker_orders_have_independent_freshness_and_allowlist(self):
+        from dashboard import _read_broker_open_orders
+        value=dict(schema=1,mode='paper',source='alpaca_paper',status='ok',
+            observed_at=self.now-5,open_orders_count=1,open_orders=[dict(symbol='AAPL',
+                side='sell',kind='stop',quantity=2,filled_quantity=0,status='new',time_in_force='gtc',
+                stop_price_usd=187.5,limit_price_usd=None,updated_at=self.now-10,broker_id='PRIVATE')])
+        self.path.write_text(json.dumps(value))
+        snapshot=_read_broker_open_orders(self.path,now=self.now)
+        self.assertEqual(snapshot['orders'][0]['stop_price_usd'],187.5)
+        self.assertEqual(snapshot['count'],1)
+        self.assertNotIn('PRIVATE',json.dumps(snapshot))
+        self.assertIsNone(_read_broker_open_orders(self.path,now=self.now+121))
+        self.path.write_text(json.dumps({**value,'open_orders_count':0}))
+        self.assertIsNone(_read_broker_open_orders(self.path,now=self.now))
+
     def test_stale_dead_worker_or_wrong_profit_never_show_verified_pnl(self):
         for change in (dict(generated_at=self.now-1001),dict(profit_usd=5),dict(live_authorized=True),dict(mode='live')):
             original=dict(self.value);self.value.update(change)

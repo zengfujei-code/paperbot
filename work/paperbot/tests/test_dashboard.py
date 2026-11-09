@@ -211,16 +211,21 @@ class DashboardTests(unittest.TestCase):
                     server.shutdown()
                     thread.join()
 
-        with patch('dashboard.read_us_snapshot',side_effect=snapshot):
+        with (patch('dashboard.read_us_snapshot',side_effect=snapshot),
+              patch('dashboard._read_broker_open_orders',return_value={'count':0,'orders':[]}) as broker):
             code,raw=request(Handler)
             self.assertEqual(code,200)
             public=json.loads(raw)
             self.assertNotIn('open_orders',public)
+            self.assertNotIn('broker_open_orders',public)
+            broker.assert_not_called()
             self.assertNotIn('bars',public['analysis']['decisions'][0])
             code,raw=request(PersonalHandler)
             self.assertEqual(code,200)
             personal=json.loads(raw)
             self.assertIn('open_orders',personal)
+            self.assertEqual(personal['broker_open_orders']['count'],0)
+            broker.assert_called_once()
             self.assertIn('bars',personal['analysis']['decisions'][0])
             self.assertEqual(request(PersonalHandler,'example.test')[0],403)
 

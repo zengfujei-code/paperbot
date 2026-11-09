@@ -26,6 +26,7 @@ US_PILOT_PATH = US_STATUS_PATH.with_name('pilot.json')
 US_ANALYSIS_PATH = Path(os.getenv("DASHBOARD_US_ANALYSIS_PATH", "/data/us/analysis.json"))
 US_MODEL_PATH = Path(os.getenv("DASHBOARD_US_MODEL_PATH", "/data/us/model.json"))
 US_MARKET_PATH = Path(os.getenv("DASHBOARD_US_MARKET_PATH", "/var/lib/paperbot-us-shadow/market.json"))
+US_BROKER_ORDERS_PATH = Path(os.getenv("DASHBOARD_US_BROKER_ORDERS_PATH", "/var/lib/paperbot-us-personal-orders/orders.json"))
 
 
 def _load_json(path: Path, fallback: dict[str, Any]) -> dict[str, Any]:
@@ -426,6 +427,24 @@ def _us_open_orders(value, count, generated):
     except (KeyError,TypeError,AttributeError):
         return None
     return result
+
+
+def _read_broker_open_orders(path, *, now):
+    try:
+        value=_read_us_shadow_json(path)
+        at=_number(value.get('observed_at'));count=value.get('open_orders_count')
+        rows=value.get('open_orders')
+        if (value.get('schema')!=1 or value.get('mode')!='paper' or value.get('source')!='alpaca_paper'
+                or value.get('status')!='ok' or at is None or not 0<=now-at<=120
+                or type(count) is not int or not 0<=count<500
+                or not isinstance(rows,list) or len(rows)!=min(count,20)):
+            return None
+        clean=_us_open_orders(value,count,at)
+        if clean is not None:
+            return dict(observed_at=at,count=count,orders=clean)
+    except (OSError,ValueError,TypeError,AttributeError):
+        return None
+    return None
 
 
 def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None,
@@ -874,14 +893,20 @@ function paintStocks(d) {
     t.symbol,t.side === 'buy' ? '买入' : '卖出',quantity(t.quantity),money(t.average_price_usd),
     t.status === 'filled' ? '全部成交' : '部分成交',timestamp(t.reported_at) + (t.time_kind === 'filled_at' ? '' : ' 更新')
   ]), valid ? '当前记录范围内暂无模拟成交' : '成交记录暂待核验');
-  const openCount = valid ? d.open_orders_count : null;
+  const brokerOrders = d.broker_open_orders;
+  const localOpenCount = valid ? d.open_orders_count : null;
+  const openCount = brokerOrders ? brokerOrders.count : localOpenCount;
   text('orderNote',valid ? (d.history_window_limited ? '仅展示最近的成交记录' : '模拟券商成交记录') : '成交记录待核验');
-  const pending = valid ? list(d.open_orders) : [];
+  const pending = brokerOrders ? list(brokerOrders.orders) : valid ? list(d.open_orders) : [];
   const states = {open:'待成交',new:'待成交',accepted:'已受理',pending_new:'待受理',
     accepted_for_bidding:'等待报价',partially_filled:'部分成交',pending_cancel:'撤单处理中',
     pending_replace:'修改处理中',done_for_day:'当日已暂停',suspended:'暂停',calculated:'清算处理中',stopped:'已锁定'};
-  text('openOrdersHint',Number.isInteger(openCount) ? count(openCount) + ' 笔未结委托 · 快照 ' + timestamp(d.observed_at) +
-    (pending.length && openCount > pending.length ? ' · 仅展示最近 20 笔' : '') : '订单快照待核验');
+  const orderTime = brokerOrders ? brokerOrders.observed_at : d.observed_at;
+  const orderSource = brokerOrders ? '券商快照' : '本地对账快照';
+  const orderDifference = brokerOrders && Number.isInteger(localOpenCount) && localOpenCount!==openCount ?
+    ' · 本地对账 ' + count(localOpenCount) + ' 笔' : '';
+  text('openOrdersHint',Number.isInteger(openCount) ? count(openCount) + ' 笔未结委托 · ' + orderSource + ' ' + timestamp(orderTime) +
+    orderDifference + (pending.length && openCount > pending.length ? ' · 仅展示最近 20 笔' : '') : '订单快照待核验');
   table('openOrdersList',pending.map(o => [o.symbol,
     (o.side === 'buy' ? '买入' : '卖出') + (o.kind === 'stop' ? '止损' : '限价'),
     quantity(o.quantity),quantity(o.filled_quantity),money(o.kind === 'stop' ? o.stop_price_usd : o.limit_price_usd),
@@ -1130,6 +1155,7 @@ class Handler(BaseHTTPRequestHandler):
                 value['view']='public'
             else:
                 value['view']='personal'
+                value['broker_open_orders']=_read_broker_open_orders(US_BROKER_ORDERS_PATH,now=time.time())
             body=json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')
             self._send(200,"application/json; charset=utf-8",body)
         elif self.path == "/" or self.path.startswith("/?"):
