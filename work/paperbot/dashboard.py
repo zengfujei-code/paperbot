@@ -622,6 +622,11 @@ section[id] {scroll-margin-top:20px}
 .quote-title {font-size:13px;color:var(--accent);font-weight:650}
 .quote-value {font-size:28px;font-weight:690;letter-spacing:-.02em;line-height:1.25}
 .quote-meta {text-align:right;max-width:250px}
+.profile {padding:9px 11px;margin-bottom:11px;border-left:2px solid #597ab8;background:#152339;border-radius:0 5px 5px 0}
+.profile-head {display:flex;gap:6px 12px;align-items:baseline;flex-wrap:wrap}
+.profile-head strong {font-size:13px;color:var(--ink)}
+.profile p {font-size:12px;color:var(--muted);margin-top:4px}
+.profile-source {margin-left:auto;color:var(--accent);font-size:12px;text-decoration:underline;text-underline-offset:2px}
 
 .chart {margin:0 0 12px;border:1px solid var(--line);border-radius:6px;background:#0e1727;padding:10px}
 .chart figcaption {display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--muted);font-size:12px}
@@ -728,6 +733,12 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
       <div class="panel-body">
         <div class="tickers" id="tickerList" aria-label="选择股票"><span class="hint">正在读取股票</span></div>
         <div class="quote"><div><div class="quote-title" id="symbol">—</div><div class="quote-value number" id="lastPrice">—</div></div><div class="quote-meta hint"><div id="priceSource">价格待更新</div><div id="barTime">—</div></div></div>
+        <div class="profile" aria-label="标的简介">
+          <div class="profile-head"><strong id="companyName">标的简介</strong><span class="hint" id="companyType"></span>
+            <a class="profile-source" id="companySource" target="_blank" rel="noopener noreferrer" hidden>资料来源</a>
+          </div>
+          <p id="companyDescription">选择股票后查看公司或基金简介</p>
+        </div>
         <figure class="chart" aria-labelledby="chartTitle">
           <figcaption><strong id="chartTitle">盘中 K 线</strong><span id="chartWindow">已收盘 · 15 分钟</span></figcaption>
           <svg id="chartSvg" viewBox="0 0 640 200" role="img" aria-label="股票价格和成交量图" hidden></svg>
@@ -804,6 +815,24 @@ const make = (tag,value,className) => {
 };
 const tone = value => value > 0 ? 'positive' : value < 0 ? 'negative' : '';
 const list = rows => Array.isArray(rows) ? rows : [];
+const companyProfiles = new Map([
+  ['TIMB',['巴西 TIM（TIM S.A.）','电信 · 存托股份','巴西电信运营商，为个人和企业提供移动通信、固定宽带及企业通信服务。TIMB 是其在纽交所交易的美国存托股份。','https://www.sec.gov/Archives/edgar/data/1826168/000129281426001915/timbform20f_2025.htm']],
+  ['AAPL',['苹果公司','消费电子','设计并销售 iPhone、Mac、iPad 和可穿戴设备，同时提供 App Store、云存储及其他数字服务。','https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm']],
+  ['MSFT',['微软','软件与云服务','提供 Azure 云服务、Microsoft 365 办公软件、Windows 和 Xbox 等产品与服务。','https://www.microsoft.com/investor/reports/ar26/']],
+  ['AMD',['超威半导体','半导体','设计用于个人电脑、游戏设备和数据中心的处理器、图形芯片及 AI 加速器。','https://www.sec.gov/Archives/edgar/data/2488/000000248826000018/amd-20251227.htm']],
+  ['NVDA',['英伟达','半导体与计算平台','开发 GPU、加速计算软硬件和网络产品，服务于数据中心、AI 和图形应用。','https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm']],
+  ['SPY',['标普 500 指数 ETF（SPDR）','交易所交易基金','基金力求在扣除费用前跟踪标普 500 指数，覆盖美国大盘股。','https://www.ssga.com/us/en/individual/etfs/state-street-spdr-sp-500-etf-trust-spy']]
+]);
+function paintCompany(symbol) {
+  const profile = companyProfiles.get(symbol);
+  text('companyName',profile ? profile[0] : '标的简介');
+  text('companyType',profile ? profile[1] : '');
+  text('companyDescription',profile ? profile[2] : symbol ? '该标的暂无已核验的中文简介' : '选择股票后查看公司或基金简介');
+  const source = $('companySource');
+  source.hidden = !profile;
+  if (profile) source.setAttribute('href',profile[3]);
+  else source.removeAttribute('href');
+}
 const actionLabels = {buy:'倾向买入',sell:'倾向卖出',hold:'观望'};
 const vetoLabels = {strategy_not_accepted:'策略尚待验收',execution_not_enabled:'分析流程无执行权限',
   model_outside_candidate:'模型建议超出量化候选',model_not_configured:'量化观察独立运行'};
@@ -987,6 +1016,7 @@ function paintSymbol(d) {
   const f = row?.features || {};
   const price = finite(f.last_price_usd) ? f.last_price_usd : holding?.reference_price_usd;
   text('symbol',selected || '股票待更新');
+  paintCompany(selected);
   text('lastPrice',finite(price) ? '$' + money(price) : '—');
   text('priceSource',finite(f.last_price_usd) ? '已收盘 K 线 · USD' : finite(price) ? '券商持仓参考价 · USD' : '暂无核验价格');
   text('barTime',timestamp(finite(f.last_price_usd) ? row.bar_ends_at : holding ? d.observed_at : null));
