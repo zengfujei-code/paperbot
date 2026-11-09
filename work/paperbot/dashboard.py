@@ -25,6 +25,7 @@ US_STATUS_PATH = Path(os.getenv("DASHBOARD_US_STATUS_PATH", "/data/us/status.jso
 US_PILOT_PATH = US_STATUS_PATH.with_name('pilot.json')
 US_ANALYSIS_PATH = Path(os.getenv("DASHBOARD_US_ANALYSIS_PATH", "/data/us/analysis.json"))
 US_MODEL_PATH = Path(os.getenv("DASHBOARD_US_MODEL_PATH", "/data/us/model.json"))
+US_MARKET_PATH = Path(os.getenv("DASHBOARD_US_MARKET_PATH", "/var/lib/paperbot-us-shadow/market.json"))
 
 
 def _load_json(path: Path, fallback: dict[str, Any]) -> dict[str, Any]:
@@ -247,7 +248,7 @@ def _market_bars(rows, ends, last):
 
 def _attach_market_bars(path, rows, digest, generated):
     try:
-        value=_read_us_shadow_json(path.with_name('market.json'))
+        value=_read_us_shadow_json(path)
         series=value.get('series')
         if (value.get('schema')!=1 or value.get('analysis_sha256')!=digest
                 or value.get('analysis_generated_at')!=generated or not isinstance(series,dict) or len(series)>3):
@@ -261,7 +262,7 @@ def _attach_market_bars(path, rows, digest, generated):
         return
 
 
-def read_us_analysis(path: Path = US_ANALYSIS_PATH, *, now: float | None = None):
+def read_us_analysis(path: Path = US_ANALYSIS_PATH, *, now: float | None = None, market_path: Path | None = None):
     now=time.time() if now is None else now
     fallback=dict(status='unavailable',generated_at=None,analysis_started_at=None,decisions=[],
                   model_status='not_configured',execution_enabled=False)
@@ -299,7 +300,8 @@ def read_us_analysis(path: Path = US_ANALYSIS_PATH, *, now: float | None = None)
                 entry_candidate=row['entry_candidate'],exit_candidate=row['exit_candidate'],final_action='hold',
                 reason=row['reason'],vetoes=list(row['vetoes'])))
         if len({r['symbol'] for r in clean})!=len(clean): return fallback
-        _attach_market_bars(path,clean,digest,at)
+        if market_path is not None:
+            _attach_market_bars(market_path,clean,digest,at)
         return dict(status=value['status'],generated_at=at,analysis_started_at=started,decisions=clean,
                     model_status='not_configured',execution_enabled=False)
     except (OSError,TypeError,ValueError,KeyError,OverflowError,AttributeError): return fallback
@@ -426,14 +428,15 @@ def _us_open_orders(value, count, generated):
     return result
 
 
-def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> dict[str, Any]:
+def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None,
+                  market_path: Path | None = None) -> dict[str, Any]:
     now=time.time() if now is None else now
     result=dict(mode='paper',phase='experimental_pilot',execution_enabled=False,capital_usd=10000,
         formal_strategy_accepted=False,system_status='试运行状态待核验',accounting_ok=False,
         equity_usd=None,cash_usd=None,profit_usd=None,return_pct=None,positions_count=None,open_orders_count=None,
         observed_at=None,observing_started_at=None,paper_started_at=None,details_ok=False,
         holdings=[],recent_trades=[],open_orders=None,holdings_limited=False,history_window_limited=False,
-        analysis=read_us_analysis(now=now),model=read_us_model(now=now),
+        analysis=read_us_analysis(now=now,market_path=market_path),model=read_us_model(now=now),
         scan=dict(status='unavailable',as_of=None,pool_size=None,checked_count=None,candidate_count=None))
     def read(target):
         if target.is_symlink():raise ValueError('projection link refused')
@@ -491,15 +494,16 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
     except (OSError,ValueError,TypeError,KeyError,OverflowError):return result
 
 
-def read_us_snapshot(path: Path = US_STATUS_PATH, *, now: float | None = None, pilot_path: Path | None = US_PILOT_PATH) -> dict[str, Any]:
+def read_us_snapshot(path: Path = US_STATUS_PATH, *, now: float | None = None,
+                     pilot_path: Path | None = US_PILOT_PATH, market_path: Path | None = None) -> dict[str, Any]:
     now=time.time() if now is None else now
-    if pilot_path is not None and (pilot_path.exists() or pilot_path.is_symlink()):return read_us_pilot(pilot_path,now=now)
+    if pilot_path is not None and (pilot_path.exists() or pilot_path.is_symlink()):return read_us_pilot(pilot_path,now=now,market_path=market_path)
     result=dict(mode='paper',phase='observing',execution_enabled=False,capital_usd=10000,
         system_status='状态暂时不可用',accounting_ok=False,equity_usd=None,cash_usd=None,
         profit_usd=None,return_pct=None,positions_count=None,open_orders_count=None,
         observed_at=None,observing_started_at=None,paper_started_at=None,
         details_ok=False,holdings=[],recent_trades=[],open_orders=None,holdings_limited=False,history_window_limited=False,
-        analysis=read_us_analysis(now=now),model=read_us_model(now=now),
+        analysis=read_us_analysis(now=now,market_path=market_path),model=read_us_model(now=now),
         scan=dict(status='unavailable',as_of=None,pool_size=None,checked_count=None,candidate_count=None))
     try:
         if path.is_symlink(): return result
@@ -853,7 +857,7 @@ function paintStocks(d) {
     (o.side === 'buy' ? '买入' : '卖出') + (o.kind === 'stop' ? '止损' : '限价'),
     quantity(o.quantity),quantity(o.filled_quantity),money(o.kind === 'stop' ? o.stop_price_usd : o.limit_price_usd),
     o.time_in_force === 'gtc' ? '撤单前有效' : '当日有效',states[o.status] || '待核验',timestamp(o.updated_at)
-  ]),openCount === 0 ? '当前无未结订单' : Number.isInteger(openCount) ? '订单数量已知，明细尚待核验' : '未结订单待核验',8);
+  ]),openCount === 0 ? '当前无未结订单' : Number.isInteger(openCount) ? (d.view==='public' ? '挂单明细可在个人看板查看' : '订单数量已知，明细尚待核验') : '未结订单待核验',8);
 }
 function paintModel(model, symbol) {
   const m = model || {};
@@ -902,7 +906,7 @@ function drawChart() {
   svg.replaceChildren();
   text('chartWindow',visible ? bars.length + ' 根 · 15 分钟' : '已收盘 · 15 分钟');
   if (!visible) {
-    text('chartDetail','当前快照暂无连续行情');
+    text('chartDetail',latest.view==='public' ? '连续 K 线可在个人看板查看' : '当前快照暂无连续行情');
     return;
   }
   const hi = Math.max(...bars.map(bar => bar[2]));
@@ -1073,6 +1077,8 @@ async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'
 
 
 class Handler(BaseHTTPRequestHandler):
+    market_path = None
+
     def _send(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -1088,7 +1094,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ('/us','/us/'):
             self._send(200,"text/html; charset=utf-8",US_PAGE.encode('utf-8'))
         elif self.path=='/api/us/status':
-            body=json.dumps(read_us_snapshot(),ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')
+            value=read_us_snapshot(market_path=self.market_path)
+            if self.market_path is None:
+                value.pop('open_orders',None)
+                value['view']='public'
+            else:
+                value['view']='personal'
+            body=json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')
             self._send(200,"application/json; charset=utf-8",body)
         elif self.path == "/" or self.path.startswith("/?"):
             self._send(200, "text/html; charset=utf-8", PAGE.encode("utf-8"))
@@ -1108,12 +1120,33 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+class PersonalHandler(Handler):
+    """Use only a loopback listener reached from the operator's SSH tunnel."""
+    market_path = US_MARKET_PATH
+
+    def do_GET(self) -> None:
+        hosts=self.headers.get_all('Host',[])
+        if (self.server.server_address[0]!='127.0.0.1' or self.client_address[0]!='127.0.0.1'
+                or len(hosts)!=1 or not re.fullmatch(r'(localhost|127\.0\.0\.1)(:[0-9]{1,5})?',hosts[0],re.I)):
+            self._send(403,"text/plain; charset=utf-8",b"local personal view required\n")
+        elif self.path in ('/','/us','/us/','/api/us/status','/health'):
+            if self.path=='/':
+                self.path='/us'
+            super().do_GET()
+        else:
+            self._send(404,"text/plain; charset=utf-8",b"not found\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--personal", action="store_true", help="serve personal details on IPv4 loopback only")
     args = parser.parse_args()
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    if args.personal and args.host != "127.0.0.1":
+        parser.error("--personal requires --host 127.0.0.1")
+    handler = PersonalHandler if args.personal else Handler
+    server = ThreadingHTTPServer((args.host, args.port), handler)
     server.serve_forever()
 
 

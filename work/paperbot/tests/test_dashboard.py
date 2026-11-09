@@ -185,6 +185,45 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(sent[0][0],503)
         self.assertNotIn('Infinity',sent[0][2].decode())
 
+    def test_personal_order_and_market_data_require_local_view(self):
+        from http.client import HTTPConnection
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        from dashboard import Handler, PersonalHandler, US_MARKET_PATH
+
+        def snapshot(*,market_path=None):
+            decision=dict(symbol='AAPL')
+            if market_path == US_MARKET_PATH:
+                decision['bars']=[[1700000000,100,103,99,102,60]]
+            return dict(analysis=dict(decisions=[decision]),open_orders=[dict(symbol='AAPL')])
+
+        def request(handler,host=None):
+            with ThreadingHTTPServer(('127.0.0.1',0),handler) as server:
+                thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True)
+                thread.start()
+                conn=HTTPConnection('127.0.0.1',server.server_port,timeout=3)
+                try:
+                    conn.request('GET','/api/us/status',headers={} if host is None else {'Host':host})
+                    response=conn.getresponse()
+                    return response.status,response.read()
+                finally:
+                    conn.close()
+                    server.shutdown()
+                    thread.join()
+
+        with patch('dashboard.read_us_snapshot',side_effect=snapshot):
+            code,raw=request(Handler)
+            self.assertEqual(code,200)
+            public=json.loads(raw)
+            self.assertNotIn('open_orders',public)
+            self.assertNotIn('bars',public['analysis']['decisions'][0])
+            code,raw=request(PersonalHandler)
+            self.assertEqual(code,200)
+            personal=json.loads(raw)
+            self.assertIn('open_orders',personal)
+            self.assertIn('bars',personal['analysis']['decisions'][0])
+            self.assertEqual(request(PersonalHandler,'example.test')[0],403)
+
     def test_closed_and_open_profit_are_included(self):
         connection = sqlite3.connect(self.db)
         connection.execute(

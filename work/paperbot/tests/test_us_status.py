@@ -110,7 +110,7 @@ class USStatusTests(unittest.TestCase):
         source=dict(schema=1,analysis_sha256='b'*64,analysis_generated_at=value['generated_at'],
                     series={'AAPL':chart},api_key='PRIVATE_CHART')
         market.write_text(json.dumps(source),encoding='utf-8')
-        with_bars=read_us_analysis(self.path,now=self.now)
+        with_bars=read_us_analysis(self.path,now=self.now,market_path=market)
         self.assertEqual(with_bars['decisions'][0].get('bars'),chart)
         self.assertNotIn('PRIVATE',json.dumps(with_bars))
         for update in (dict(analysis_sha256='d'*64),dict(analysis_generated_at=self.now),
@@ -118,7 +118,7 @@ class USStatusTests(unittest.TestCase):
                        dict(series={'AAPL':[[end-1800,*chart[0][1:]],chart[1]]})):
             with self.subTest(update=update):
                 market.write_text(json.dumps({**source,**update}),encoding='utf-8')
-                result=read_us_analysis(self.path,now=self.now)
+                result=read_us_analysis(self.path,now=self.now,market_path=market)
                 self.assertEqual(result['status'],'analyzing')
                 self.assertNotIn('bars',result['decisions'][0])
         for change in (dict(generated_at=self.now-76),dict(execution_enabled=True)):
