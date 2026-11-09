@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import time
+from datetime import datetime,timezone
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,6 +28,7 @@ US_ANALYSIS_PATH = Path(os.getenv("DASHBOARD_US_ANALYSIS_PATH", "/data/us/analys
 US_MODEL_PATH = Path(os.getenv("DASHBOARD_US_MODEL_PATH", "/data/us/model.json"))
 US_MARKET_PATH = Path(os.getenv("DASHBOARD_US_MARKET_PATH", "/var/lib/paperbot-us-shadow/market.json"))
 US_BROKER_ORDERS_PATH = Path(os.getenv("DASHBOARD_US_BROKER_ORDERS_PATH", "/var/lib/paperbot-us-personal-orders/orders.json"))
+US_HISTORY_MARKET_PATH = Path(os.getenv("DASHBOARD_US_HISTORY_MARKET_PATH", "/var/lib/paperbot-us-personal-market/market.json"))
 
 
 def _load_json(path: Path, fallback: dict[str, Any]) -> dict[str, Any]:
@@ -231,20 +233,54 @@ def _read_us_shadow_json(path):
     return json.loads(raw,object_pairs_hook=pairs,parse_constant=invalid)
 
 
-def _market_bars(rows, ends, last):
-    if not isinstance(rows,list) or not 2<=len(rows)<=26:
+def _market_bars(rows, ends, last, *, contiguous=True):
+    minimum=2 if contiguous else 1
+    if not isinstance(rows,list) or not minimum<=len(rows)<=26:
         return None
     previous=None
     for row in rows:
         if not isinstance(row,list) or len(row)!=6 or any(_number(value) is None for value in row):
             return None
         at,opened,high,low,close,volume=row
-        if (not 0<at<=ends or previous is not None and at-previous!=900
+        if (not 0<at<=ends or previous is not None and
+                (at-previous!=900 if contiguous else at<=previous or (at-previous)%900!=0)
                 or not 0<low<=min(opened,close)<=max(opened,close)<=high<=1e6
                 or not 0<=volume<=1e12):
             return None
         previous=at
     return rows if previous==ends and rows[-1][4]==last else None
+
+
+def _read_history_market(path, *, now):
+    try:
+        value=_read_us_shadow_json(path)
+        generated=_number(value.get('generated_at'));series=value.get('series')
+        if (value.get('schema')!=1 or value.get('mode')!='paper' or value.get('source')!='alpaca_iex'
+                or value.get('status')!='ok' or value.get('interval_seconds')!=900
+                or generated is None or not 0<=now-generated<=900
+                or not isinstance(series,dict) or len(series)>12):
+            return {}
+        clean={}
+        for symbol,entry in series.items():
+            if not re.fullmatch(r'[A-Z][A-Z0-9.\-/]{0,19}',symbol) or not isinstance(entry,dict):
+                continue
+            start=_number(entry.get('session_opens_at'));end=_number(entry.get('session_closes_at'))
+            day=entry.get('session_date');rows=entry.get('bars')
+            if (start is None or end is None or not 0<end-start<=26*900 or not 0<=generated-start<=11*86400
+                    or not isinstance(day,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',day)
+                    or not isinstance(rows,list) or not rows or not isinstance(rows[-1],list) or len(rows[-1])!=6):
+                continue
+            if datetime.fromtimestamp(start,timezone.utc).date().isoformat()!=day:
+                continue
+            last=_number(rows[-1][0])
+            if last is None or last>min(generated,end):
+                continue
+            bars=_market_bars(rows,last,rows[-1][4],contiguous=False)
+            if bars and all(900<=bar[0]-start and (bar[0]-start)%900==0 for bar in bars):
+                clean[symbol]=dict(session_date=day,bars=bars)
+        return clean
+    except (OSError,ValueError,TypeError,AttributeError):
+        return {}
 
 
 def _attach_market_bars(path, rows, digest, generated):
@@ -944,6 +980,7 @@ const chartTime = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', ho
 let activeBars = [];
 let activeChartSymbol = null;
 let barIndex = -1;
+let chartSource = '';
 function svgNode(tag, attrs, label) {
   const node = document.createElementNS('http://www.w3.org/2000/svg',tag);
   for (const [name,value] of Object.entries(attrs)) node.setAttribute(name,String(value));
@@ -958,7 +995,7 @@ function drawChart() {
   else svg.setAttribute('hidden','');
   $('chartControls').hidden = !visible;
   svg.replaceChildren();
-  text('chartWindow',visible ? bars.length + ' 根 · 15 分钟' : '已收盘 · 15 分钟');
+  text('chartWindow',visible ? chartSource + ' · ' + bars.length + ' 根 · 15 分钟' : '已收盘 · 15 分钟');
   if (!visible) {
     text('chartDetail',latest.view==='public' ? '连续 K 线可在个人看板查看' : '当前快照暂无连续行情');
     return;
@@ -967,9 +1004,10 @@ function drawChart() {
   const lo = Math.min(...bars.map(bar => bar[3]));
   const pad = Math.max((hi-lo)*0.08,hi*0.00025,0.01);
   const volume = Math.max(1,...bars.map(bar => bar[5]));
-  const step = 540/bars.length;
+  const firstEnd = bars[0][0];
+  const step = 540/(1+(bars.at(-1)[0]-firstEnd)/900);
   const width = Math.min(16,step*0.62);
-  const x = i => 16+(i+0.5)*step;
+  const x = i => 16+((bars[i][0]-firstEnd)/900+0.5)*step;
   const y = value => 10+122*(hi+pad-value)/(hi-lo+2*pad);
   const current = bars[barIndex];
   svg.append(svgNode('rect',{x:x(barIndex)-step/2,y:8,width:step,height:167,class:'selected-bar'}));
@@ -999,9 +1037,10 @@ function drawChart() {
   $('chartPrev').disabled = barIndex===0;
   $('chartNext').disabled = barIndex===bars.length-1;
 }
-function paintChart(row) {
-  const bars = list(row?.bars);
-  const symbol = row?.symbol || null;
+function paintChart(row, history, symbol) {
+  const audited = list(row?.bars);
+  const bars = audited.length ? audited : list(history?.bars);
+  chartSource = audited.length ? '量化输入' : history ? history.session_date + ' 美东 · Alpaca IEX' : '';
   const latestEnd = bars.at(-1)?.[0];
   if (symbol!==activeChartSymbol || latestEnd!==activeBars.at(-1)?.[0]) barIndex=bars.length-1;
   activeChartSymbol = symbol;
@@ -1055,7 +1094,7 @@ function paintSymbol(d) {
   const quant = row ? (quantReasons[row.reason] || '量化状态待核验') + ' · ' + signal + ' · ' + timestamp(row.generated_at) :
     a.status === 'market_closed' ? '美股休市 · 等待下一个交易时段' : '该股票暂无最新量化指标';
   text('quantStatus',quant);
-  paintChart(row);
+  paintChart(row,d.history_market?.[selected],selected);
   paintModel(d.model,selected);
 }
 function paint(d) {
@@ -1155,7 +1194,9 @@ class Handler(BaseHTTPRequestHandler):
                 value['view']='public'
             else:
                 value['view']='personal'
-                value['broker_open_orders']=_read_broker_open_orders(US_BROKER_ORDERS_PATH,now=time.time())
+                now=time.time()
+                value['broker_open_orders']=_read_broker_open_orders(US_BROKER_ORDERS_PATH,now=now)
+                value['history_market']=_read_history_market(US_HISTORY_MARKET_PATH,now=now)
             body=json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')
             self._send(200,"application/json; charset=utf-8",body)
         elif self.path == "/" or self.path.startswith("/?"):

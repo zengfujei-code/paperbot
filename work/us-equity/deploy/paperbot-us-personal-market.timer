@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh private Paperbot market charts
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=5min
+AccuracySec=10s
+Unit=paperbot-us-personal-market.service
+
+[Install]
+WantedBy=timers.target

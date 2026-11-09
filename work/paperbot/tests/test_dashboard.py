@@ -212,13 +212,16 @@ class DashboardTests(unittest.TestCase):
                     thread.join()
 
         with (patch('dashboard.read_us_snapshot',side_effect=snapshot),
-              patch('dashboard._read_broker_open_orders',return_value={'count':0,'orders':[]}) as broker):
+              patch('dashboard._read_broker_open_orders',return_value={'count':0,'orders':[]}) as broker,
+              patch('dashboard._read_history_market',return_value={'AAPL':{'bars':[[1]]}}) as market):
             code,raw=request(Handler)
             self.assertEqual(code,200)
             public=json.loads(raw)
             self.assertNotIn('open_orders',public)
             self.assertNotIn('broker_open_orders',public)
             broker.assert_not_called()
+            market.assert_not_called()
+            self.assertNotIn('history_market',public)
             self.assertNotIn('bars',public['analysis']['decisions'][0])
             code,raw=request(PersonalHandler)
             self.assertEqual(code,200)
@@ -226,8 +229,31 @@ class DashboardTests(unittest.TestCase):
             self.assertIn('open_orders',personal)
             self.assertEqual(personal['broker_open_orders']['count'],0)
             broker.assert_called_once()
+            self.assertIn('AAPL',personal['history_market'])
+            market.assert_called_once()
             self.assertIn('bars',personal['analysis']['decisions'][0])
             self.assertEqual(request(PersonalHandler,'example.test')[0],403)
+
+    def test_historical_iex_chart_accepts_session_gaps_and_refuses_stale_or_cross_session_rows(self):
+        from datetime import datetime,timezone
+        from dashboard import _read_history_market
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'market.json'
+            start=datetime(2026,11,6,14,30,tzinfo=timezone.utc).timestamp()
+            generated=start+80000
+            entry=dict(session_date='2026-11-06',session_opens_at=start,
+                       session_closes_at=start+23400,bars=[[start+900,100,103,99,102,60],
+                                                         [start+2700,102,104,101,103,70]])
+            value=dict(schema=1,mode='paper',source='alpaca_iex',status='ok',
+                       interval_seconds=900,generated_at=generated,series={'AAPL':entry})
+            path.write_text(json.dumps(value))
+            result=_read_history_market(path,now=generated)
+            self.assertEqual(result['AAPL']['bars'],entry['bars'])
+            self.assertEqual(_read_history_market(path,now=generated+901),{})
+            for at in (start,start+3601,start+24300):
+                entry['bars'][-1][0]=at
+                path.write_text(json.dumps(value))
+                self.assertEqual(_read_history_market(path,now=generated),{})
 
     def test_closed_and_open_profit_are_included(self):
         connection = sqlite3.connect(self.db)

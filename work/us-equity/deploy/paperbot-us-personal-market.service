@@ -1,0 +1,34 @@
+[Unit]
+Description=Paperbot private regular-session market chart snapshots
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=paperbot-us
+Group=paperbot-us
+WorkingDirectory=/opt/ai-papertrade/us-dashboard/current
+Environment=PYTHONPATH=/opt/ai-papertrade/us-dashboard/pilot-reader
+Environment=DASHBOARD_US_STATUS_PATH=/opt/ai-papertrade/paperbot/runtime/us/status.json
+Environment=DASHBOARD_US_ANALYSIS_PATH=/opt/ai-papertrade/paperbot/runtime/us/analysis.json
+Environment=DASHBOARD_US_MODEL_PATH=/opt/ai-papertrade/paperbot/runtime/us/model.json
+EnvironmentFile=/opt/ai-papertrade/secrets/alpaca-paper.env
+ExecStart=/usr/bin/python3 -B /opt/ai-papertrade/us-dashboard/current/market_status.py --publish /var/lib/paperbot-us-personal-market/market.json
+TimeoutStartSec=70
+UMask=0077
+StateDirectory=paperbot-us-personal-market
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=128M
+TasksMax=8
