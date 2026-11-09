@@ -11,6 +11,7 @@ WorkingDirectory=/opt/ai-papertrade/us-monitor/current
 EnvironmentFile=/opt/ai-papertrade/secrets/alpaca-paper.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=/usr/bin/python3 -B -m paperbot_us.shadow --archive /var/lib/paperbot-us-shadow/decisions.sqlite --scan-archive /var/lib/paperbot-us/scans-timeparse.sqlite --publish /opt/ai-papertrade/paperbot/runtime/us/analysis.json
+ExecStartPost=-/usr/bin/python3 -B -m paperbot_us.shadow_market --archive /var/lib/paperbot-us-shadow/decisions.sqlite --analysis /opt/ai-papertrade/paperbot/runtime/us/analysis.json --publish /opt/ai-papertrade/paperbot/runtime/us/market.json
 TimeoutStartSec=120
 TimeoutStopSec=10
 KillMode=control-group

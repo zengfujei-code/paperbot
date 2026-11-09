@@ -52,6 +52,35 @@ class ShadowTests(unittest.TestCase):
         self.assertGreater(self.m.ObservationArchive(self.root/'decisions.sqlite').verify()['records'],0)
         self.assertEqual(json.loads((self.root/'analysis.json').read_text()),result)
 
+    def test_market_projection_uses_exact_audited_closed_bar_inputs(self):
+        from paperbot_us.shadow_market import publish_market
+        analysis=self.run_once()
+        calls=self.client.calls
+        result=publish_market(self.root/'decisions.sqlite',self.root/'analysis.json',
+                              self.root/'market.json',now=self.now)
+        self.assertEqual(self.client.calls,calls)
+        self.assertEqual(result['analysis_sha256'],analysis['audit_sha256'])
+        series=result['series']
+        self.assertEqual(set(series),{'AAPL','MSFT','SPY'})
+        self.assertEqual(len(series['AAPL']),21)
+        expected=self.bars('AAPL')[-1]
+        self.assertEqual(series['AAPL'][-1],[expected.ends.timestamp(),expected.open,
+            expected.high,expected.low,expected.close,expected.volume])
+        self.assertEqual(json.loads((self.root/'market.json').read_text()),result)
+        self.assertNotIn('input_bars',json.dumps(result))
+
+    def test_market_projection_clears_output_on_stale_summary_or_changed_archive(self):
+        from paperbot_us.shadow_market import publish_market
+        self.run_once()
+        args=(self.root/'decisions.sqlite',self.root/'analysis.json',self.root/'market.json')
+        self.assertTrue(publish_market(*args,now=self.now)['series'])
+        self.assertFalse(publish_market(*args,now=self.now+timedelta(seconds=76))['series'])
+        with closing(sqlite3.connect(args[0])) as db:
+            db.execute("UPDATE observations SET payload='{}' WHERE seq=(SELECT max(seq)-1 FROM observations)")
+            db.commit()
+        self.assertFalse(publish_market(*args,now=self.now)['series'])
+        self.assertEqual(json.loads(args[2].read_text())['series'],{})
+
     def test_repeated_bar_is_deduplicated_and_preserves_first_decision_time(self):
         first=self.run_once();calls=self.client.calls;self.now+=timedelta(seconds=10)
         second=self.run_once();self.assertEqual(self.client.calls,calls)

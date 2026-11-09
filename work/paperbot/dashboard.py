@@ -210,22 +210,63 @@ def read_snapshot(
     }
 
 
+def _read_us_shadow_json(path):
+    if path.is_symlink():
+        raise ValueError('shadow projection link refused')
+    with path.open('rb') as handle:
+        raw=handle.read(65537)
+    if len(raw)>65536:
+        raise ValueError('shadow projection size limit')
+    def pairs(items):
+        result={}
+        for key,value in items:
+            if key in result:
+                raise ValueError('duplicate shadow key')
+            result[key]=value
+        return result
+    def invalid(_):
+        raise ValueError('nonfinite shadow number')
+    return json.loads(raw,object_pairs_hook=pairs,parse_constant=invalid)
+
+
+def _market_bars(rows, ends, last):
+    if not isinstance(rows,list) or not 2<=len(rows)<=26:
+        return None
+    previous=None
+    for row in rows:
+        if not isinstance(row,list) or len(row)!=6 or any(_number(value) is None for value in row):
+            return None
+        at,opened,high,low,close,volume=row
+        if (not 0<at<=ends or previous is not None and at-previous!=900
+                or not 0<low<=min(opened,close)<=max(opened,close)<=high<=1e6
+                or not 0<=volume<=1e12):
+            return None
+        previous=at
+    return rows if previous==ends and rows[-1][4]==last else None
+
+
+def _attach_market_bars(path, rows, digest, generated):
+    try:
+        value=_read_us_shadow_json(path.with_name('market.json'))
+        series=value.get('series')
+        if (value.get('schema')!=1 or value.get('analysis_sha256')!=digest
+                or value.get('analysis_generated_at')!=generated or not isinstance(series,dict) or len(series)>3):
+            return
+        for row in rows:
+            if row['features'] is not None:
+                bars=_market_bars(series.get(row['symbol']),row['bar_ends_at'],row['features']['last_price_usd'])
+                if bars is not None:
+                    row['bars']=bars
+    except (OSError,ValueError,TypeError,AttributeError):
+        return
+
+
 def read_us_analysis(path: Path = US_ANALYSIS_PATH, *, now: float | None = None):
     now=time.time() if now is None else now
     fallback=dict(status='unavailable',generated_at=None,analysis_started_at=None,decisions=[],
                   model_status='not_configured',execution_enabled=False)
     try:
-        if path.is_symlink(): return fallback
-        with path.open('rb') as handle: raw=handle.read(65537)
-        if len(raw)>65536: return fallback
-        def pairs(items):
-            result={}
-            for k,v in items:
-                if k in result: raise ValueError('duplicate analysis key')
-                result[k]=v
-            return result
-        def invalid(v): raise ValueError('nonfinite analysis')
-        value=json.loads(raw,object_pairs_hook=pairs,parse_constant=invalid)
+        value=_read_us_shadow_json(path)
         at=_number(value.get('generated_at'));started=_number(value.get('analysis_started_at'));digest=value.get('audit_sha256')
         if (value.get('schema')!=1 or value.get('mode')!='paper' or value.get('phase')!='shadow'
                 or value.get('execution_enabled') is not False or value.get('model_status')!='not_configured'
@@ -258,6 +299,7 @@ def read_us_analysis(path: Path = US_ANALYSIS_PATH, *, now: float | None = None)
                 entry_candidate=row['entry_candidate'],exit_candidate=row['exit_candidate'],final_action='hold',
                 reason=row['reason'],vetoes=list(row['vetoes'])))
         if len({r['symbol'] for r in clean})!=len(clean): return fallback
+        _attach_market_bars(path,clean,digest,at)
         return dict(status=value['status'],generated_at=at,analysis_started_at=started,decisions=clean,
                     model_status='not_configured',execution_enabled=False)
     except (OSError,TypeError,ValueError,KeyError,OverflowError,AttributeError): return fallback
@@ -562,7 +604,8 @@ section[id] {scroll-margin-top:20px}
 .kpi dd {font-size:clamp(17px,2vw,27px);font-weight:690;line-height:1.25;margin-top:7px;overflow-wrap:anywhere}
 .number,dd,td {font-variant-numeric:tabular-nums}
 .positive {color:var(--up)} .negative {color:var(--down)}
-.workspace {display:grid;grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr);gap:17px;align-items:stretch}
+.workspace {display:grid;grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr);gap:17px;align-items:start}
+.analysis-column {display:grid;gap:17px;min-width:0}
 .panel {background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
 .panel-head {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:15px 17px 12px;border-bottom:1px solid var(--line)}
 .panel-head h2 {font-size:17px;font-weight:650;margin-bottom:2px}
@@ -575,6 +618,25 @@ section[id] {scroll-margin-top:20px}
 .quote-title {font-size:13px;color:var(--accent);font-weight:650}
 .quote-value {font-size:28px;font-weight:690;letter-spacing:-.02em;line-height:1.25}
 .quote-meta {text-align:right;max-width:250px}
+
+.chart {margin:0 0 12px;border:1px solid var(--line);border-radius:6px;background:#0e1727;padding:10px}
+.chart figcaption {display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.chart figcaption strong {color:var(--ink);font-size:13px}
+.chart svg {display:block;width:100%;height:auto;overflow:visible;margin:3px 0}
+.chart svg[hidden] {display:none}
+.chart svg text {fill:var(--muted);font:16px "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+.chart .axis {stroke:#2b3a50;stroke-width:1}
+.chart .candle-up {stroke:var(--up);fill:var(--up)}
+.chart .candle-down {stroke:var(--down);fill:var(--down)}
+.chart .volume {opacity:.45}
+.chart .selected-bar {fill:#9abaff22}
+.chart-bottom {display:flex;justify-content:space-between;align-items:center;gap:8px}
+.chart-bottom p {font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.chart-controls {display:flex;gap:5px;flex:none}
+.chart-controls[hidden] {display:none}
+.chart-controls button {border:1px solid var(--line);background:var(--raised);border-radius:4px;padding:4px 8px}
+.chart-controls button:disabled {cursor:default}
+
 .facts {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--line);border-radius:6px;overflow:hidden}
 .stat {padding:9px 11px;border-bottom:1px solid var(--line);min-width:0}
 .stat:not(:nth-child(3n)) {border-right:1px solid var(--line)}
@@ -599,10 +661,11 @@ th,td {padding:10px 12px;border-bottom:1px solid var(--line)}
 tbody tr:last-child td {border-bottom:0}
 td:first-child {font-weight:700;color:var(--accent)}
 td.empty-cell {font-weight:400;color:var(--muted);white-space:normal;padding:19px 13px}
-.scan,.open-orders {margin-top:17px}
-.scan .facts {grid-template-columns:repeat(4,minmax(0,1fr));border:0;border-radius:0}
+.open-orders {margin-top:17px}
+.scan .facts {grid-template-columns:1fr 1fr;border:0;border-radius:0}
 .scan .stat {border-bottom:0;border-right:1px solid var(--line)}
-.scan .stat:last-child {border-right:0}
+.scan .stat:nth-child(-n+2) {border-bottom:1px solid var(--line)}
+.scan .stat:nth-child(2n) {border-right:0}
 footer {margin-top:17px;color:var(--muted);font-size:12px}
 @media(max-width:970px) {
   .wrap {width:calc(100% - 38px)}
@@ -630,9 +693,6 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
   #tradesTitle + .hint {overflow-wrap:anywhere}
   #tradeList td:last-child {white-space:normal;min-width:57px}
   .stat {padding:8px 7px}
-  .scan .facts {grid-template-columns:1fr 1fr}
-  .scan .stat:nth-child(-n+2) {border-bottom:1px solid var(--line)}
-  .scan .stat:nth-child(2) {border-right:0}
 }
 </style>
 </head>
@@ -664,6 +724,13 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
       <div class="panel-body">
         <div class="tickers" id="tickerList" aria-label="选择股票"><span class="hint">正在读取股票</span></div>
         <div class="quote"><div><div class="quote-title" id="symbol">—</div><div class="quote-value number" id="lastPrice">—</div></div><div class="quote-meta hint"><div id="priceSource">价格待更新</div><div id="barTime">—</div></div></div>
+        <figure class="chart" aria-labelledby="chartTitle">
+          <figcaption><strong id="chartTitle">盘中 K 线</strong><span id="chartWindow">已收盘 · 15 分钟</span></figcaption>
+          <svg id="chartSvg" viewBox="0 0 640 200" role="img" aria-label="股票价格和成交量图" hidden></svg>
+          <div class="chart-bottom"><p id="chartDetail" aria-live="polite">当前快照暂无连续行情</p><div class="chart-controls" id="chartControls" hidden>
+            <button id="chartPrev" type="button" aria-label="上一根 K 线">‹</button><button id="chartNext" type="button" aria-label="下一根 K 线">›</button>
+          </div></div>
+        </figure>
         <dl class="facts">
           <div class="stat"><dt>快线 SMA · USD</dt><dd id="smaFast">—</dd></div><div class="stat"><dt>慢线 SMA · USD</dt><dd id="smaSlow">—</dd></div><div class="stat"><dt>RSI</dt><dd id="rsi">—</dd></div>
           <div class="stat"><dt>动量</dt><dd id="momentum">—</dd></div><div class="stat"><dt>15 分钟波动率</dt><dd id="volatility">—</dd></div><div class="stat"><dt>量比</dt><dd id="volumeRatio">—</dd></div>
@@ -671,6 +738,7 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
         <p class="note" id="quantStatus">等待量化分析记录</p>
       </div>
     </section>
+    <div class="analysis-column">
     <section class="panel ai" id="ai" aria-labelledby="aiTitle">
       <div class="panel-head"><div><h2 id="aiTitle">AI 分析</h2><p class="hint">复核依据、数据时间与风控约束</p></div><span class="tag">DeepSeek</span></div>
       <div class="panel-body">
@@ -680,6 +748,11 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
         <p class="ai-note">模型建议用于分析。实际委托和成交以模拟券商记录为准。</p>
       </div>
     </section>
+    <section class="panel scan" aria-labelledby="scanTitle">
+      <div class="panel-head"><div><h2 id="scanTitle">行情扫描</h2><p class="hint" id="scanStatus">等待扫描状态</p></div><span class="tag">Alpaca IEX</span></div>
+      <dl class="facts"><div class="stat"><dt>股票池</dt><dd id="pool">—</dd></div><div class="stat"><dt>本轮已检查</dt><dd id="checked">—</dd></div><div class="stat"><dt>本轮候选</dt><dd id="candidates">—</dd></div><div class="stat"><dt>扫描时间</dt><dd id="scanTime">—</dd></div></dl>
+    </section>
+    </div>
   </div>
   <div class="activity" id="activity">
     <section class="panel" aria-labelledby="holdingsTitle">
@@ -703,10 +776,6 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
       <thead><tr><th scope="col">股票</th><th scope="col">方向 / 类型</th><th scope="col">委托股数</th><th scope="col">已成交</th><th scope="col">限价 / 止损价 · USD</th><th scope="col">有效期</th><th scope="col">状态</th><th scope="col">最近更新</th></tr></thead>
       <tbody id="openOrdersList"><tr><td colspan="8" class="empty-cell">等待核验</td></tr></tbody>
     </table></div>
-  </section>
-  <section class="panel scan" aria-labelledby="scanTitle">
-    <div class="panel-head"><div><h2 id="scanTitle">行情扫描</h2><p class="hint" id="scanStatus">等待扫描状态</p></div><span class="tag">Alpaca IEX</span></div>
-    <dl class="facts"><div class="stat"><dt>股票池</dt><dd id="pool">—</dd></div><div class="stat"><dt>本轮已检查</dt><dd id="checked">—</dd></div><div class="stat"><dt>本轮候选</dt><dd id="candidates">—</dd></div><div class="stat"><dt>扫描时间</dt><dd id="scanTime">—</dd></div></dl>
   </section>
   <footer id="quality">所有时间为北京时间 · 资金来自虚拟账户 · 报价按来源和时间显示</footer>
 </main>
@@ -813,6 +882,82 @@ function paintModel(model, symbol) {
   card.append(make('div',context,'hint'),make('h3',row.symbol + ' · ' + (actionLabels[row.action] || '观望')),make('p',row.reason),detail);
   target.replaceChildren(card);
 }
+const chartTime = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+let activeBars = [];
+let activeChartSymbol = null;
+let barIndex = -1;
+function svgNode(tag, attrs, label) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for (const [name,value] of Object.entries(attrs)) node.setAttribute(name,String(value));
+  if (label != null) node.textContent = label;
+  return node;
+}
+function drawChart() {
+  const svg = $('chartSvg');
+  const bars = activeBars;
+  const visible = bars.length > 0;
+  if (visible) svg.removeAttribute('hidden');
+  else svg.setAttribute('hidden','');
+  $('chartControls').hidden = !visible;
+  svg.replaceChildren();
+  text('chartWindow',visible ? bars.length + ' 根 · 15 分钟' : '已收盘 · 15 分钟');
+  if (!visible) {
+    text('chartDetail','当前快照暂无连续行情');
+    return;
+  }
+  const hi = Math.max(...bars.map(bar => bar[2]));
+  const lo = Math.min(...bars.map(bar => bar[3]));
+  const pad = Math.max((hi-lo)*0.08,hi*0.00025,0.01);
+  const volume = Math.max(1,...bars.map(bar => bar[5]));
+  const step = 540/bars.length;
+  const width = Math.min(16,step*0.62);
+  const x = i => 16+(i+0.5)*step;
+  const y = value => 10+122*(hi+pad-value)/(hi-lo+2*pad);
+  const current = bars[barIndex];
+  svg.append(svgNode('rect',{x:x(barIndex)-step/2,y:8,width:step,height:167,class:'selected-bar'}));
+  for (const value of new Set([hi,(hi+lo)/2,lo])) {
+    const lineY = y(value);
+    svg.append(svgNode('line',{x1:16,x2:556,y1:lineY,y2:lineY,class:'axis'}),
+      svgNode('text',{x:636,y:lineY+5,'text-anchor':'end'},money(value)));
+  }
+  svg.append(svgNode('line',{x1:16,x2:556,y1:175,y2:175,class:'axis'}));
+  for (const [i,bar] of bars.entries()) {
+    const [,open,high,low,close,v] = bar;
+    const left = x(i);
+    const color = close>=open ? 'candle-up' : 'candle-down';
+    const wick = svgNode('line',{x1:left,x2:left,y1:y(high),y2:y(low),class:color});
+    const candle = svgNode('rect',{x:left-width/2,y:y(Math.max(open,close)),width,
+      height:Math.max(1.4,Math.abs(y(open)-y(close))),class:color});
+    const volumeBar = svgNode('rect',{x:left-width/2,y:175-31*v/volume,width,height:31*v/volume,class:color+' volume'});
+    const target = svgNode('rect',{x:left-step/2,y:8,width:step,height:167,fill:'transparent'});
+    target.addEventListener('click',() => { barIndex=i; drawChart(); });
+    svg.append(wick,candle,volumeBar,target);
+  }
+  svg.append(svgNode('text',{x:16,y:195},chartTime.format(bars[0][0]*1000)),
+    svgNode('text',{x:556,y:195,'text-anchor':'end'},chartTime.format(bars[bars.length-1][0]*1000)));
+  const [end,open,high,low,close,vol] = current;
+  text('chartDetail',timestamp(end) + '  开 ' + money(open) + '  高 ' + money(high) +
+    '  低 ' + money(low) + '  收 ' + money(close) + '  量 ' + quantity(vol) + ' 股');
+  $('chartPrev').disabled = barIndex===0;
+  $('chartNext').disabled = barIndex===bars.length-1;
+}
+function paintChart(row) {
+  const bars = list(row?.bars);
+  const symbol = row?.symbol || null;
+  const latestEnd = bars.at(-1)?.[0];
+  if (symbol!==activeChartSymbol || latestEnd!==activeBars.at(-1)?.[0]) barIndex=bars.length-1;
+  activeChartSymbol = symbol;
+  activeBars = bars;
+  if (barIndex<0 || barIndex>=bars.length) barIndex=bars.length-1;
+  drawChart();
+}
+for (const [id,direction] of [['chartPrev',-1],['chartNext',1]]) {
+  $(id).addEventListener('click',() => {
+    barIndex=Math.max(0,Math.min(activeBars.length-1,barIndex+direction));
+    drawChart();
+  });
+}
+
 function paintSymbol(d) {
   const a = d.analysis || {};
   const rows = list(a.decisions);
@@ -851,6 +996,7 @@ function paintSymbol(d) {
   const quant = row ? (quantReasons[row.reason] || '量化状态待核验') + ' · ' + signal + ' · ' + timestamp(row.generated_at) :
     a.status === 'market_closed' ? '美股休市 · 等待下一个交易时段' : '该股票暂无最新量化指标';
   text('quantStatus',quant);
+  paintChart(row);
   paintModel(d.model,selected);
 }
 function paint(d) {

@@ -104,6 +104,23 @@ class USStatusTests(unittest.TestCase):
         result=read_us_analysis(self.path,now=self.now)
         self.assertEqual(result['status'],'analyzing');self.assertTrue(result['decisions'][0]['entry_candidate'])
         self.assertEqual(result['decisions'][0]['final_action'],'hold');self.assertNotIn('PRIVATE',json.dumps(result))
+        end=value['decisions'][0]['bar_ends_at']
+        chart=[ [end-900,198,201,197,199,412], [end,199,202,198,200,531] ]
+        market=self.path.with_name('market.json')
+        source=dict(schema=1,analysis_sha256='b'*64,analysis_generated_at=value['generated_at'],
+                    series={'AAPL':chart},api_key='PRIVATE_CHART')
+        market.write_text(json.dumps(source),encoding='utf-8')
+        with_bars=read_us_analysis(self.path,now=self.now)
+        self.assertEqual(with_bars['decisions'][0].get('bars'),chart)
+        self.assertNotIn('PRIVATE',json.dumps(with_bars))
+        for update in (dict(analysis_sha256='d'*64),dict(analysis_generated_at=self.now),
+                       dict(series={'AAPL':[chart[0], [end,199,202,198,201,531]]}),
+                       dict(series={'AAPL':[[end-1800,*chart[0][1:]],chart[1]]})):
+            with self.subTest(update=update):
+                market.write_text(json.dumps({**source,**update}),encoding='utf-8')
+                result=read_us_analysis(self.path,now=self.now)
+                self.assertEqual(result['status'],'analyzing')
+                self.assertNotIn('bars',result['decisions'][0])
         for change in (dict(generated_at=self.now-76),dict(execution_enabled=True)):
             self.path.write_text(json.dumps({**value,**change}),encoding='utf-8')
             self.assertEqual(read_us_analysis(self.path,now=self.now)['status'],'unavailable')
@@ -157,6 +174,7 @@ class Element {
   replaceChildren(...children) {this.content='';this.children=children;}
   addEventListener(type,callback) {this.listeners[type]=callback;}
   setAttribute(name,value) {this.attributes[name]=value;}
+  removeAttribute(name) {delete this.attributes[name];}
 }
 const node=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id)};
 const context={document:{getElementById:node,createElement:tag=>new Element(tag)},
