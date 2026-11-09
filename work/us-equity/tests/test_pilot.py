@@ -31,6 +31,20 @@ class PilotTests(unittest.TestCase):
         self.policy=replace(self.f.policy,policy=replace(self.f.policy.policy,acceptance_sha256=self.digest))
         self.approval=self.m.PilotAuthorization(self.path,self.digest)
 
+    def test_next_close_check_budgets_the_observed_cycle_duration(self):
+        from paperbot_us.pilot_runner import _next_check_delay
+
+        # A 32-second cycle finishing 126 seconds before close should start
+        # early enough to finish inside the final 30-second window.
+        wait=_next_check_delay('cycle_unavailable',remaining_to_close=126,cycle_seconds=32)
+        self.assertEqual(wait,79)
+        self.assertEqual(126-wait-32,15)
+        self.assertEqual(_next_check_delay('observing_signal',remaining_to_close=250,cycle_seconds=90),145)
+        self.assertEqual(_next_check_delay('observing_signal',remaining_to_close=1000,cycle_seconds=32),180)
+        self.assertEqual(_next_check_delay('observing_signal',remaining_to_close=10,cycle_seconds=32),15)
+        self.assertEqual(_next_check_delay('market_closed',remaining_to_close=None,cycle_seconds=32),900)
+        self.assertEqual(_next_check_delay('entry_submitted',remaining_to_close=None,cycle_seconds=32),5)
+
     def test_explicit_pilot_is_separate_from_formal_strategy_acceptance(self):
         result=self.approval.verify(policy=self.policy,limits=self.f.limits,now=self.now)
         self.assertEqual(result['mode'],'paper');self.assertFalse(result['formal_strategy_accepted'])

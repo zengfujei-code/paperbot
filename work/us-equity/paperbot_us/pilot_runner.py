@@ -85,7 +85,20 @@ def initialize(value):
         registry_sha256=hashlib.sha256((state/'registry.json').read_bytes()).hexdigest())
 
 
+def _next_check_delay(status, *, remaining_to_close, cycle_seconds):
+    if status in ('entry_submitted','close_requested','close_recovery','protection_repair_dispatched'):
+        return 5
+    if remaining_to_close is None:
+        return 900
+    if remaining_to_close<=15:
+        return 15
+    # Budget the last measured cycle before aiming for the closing window.
+    # The baseline still requires a genuine observation before close.
+    return min(180,max(5,remaining_to_close-15-cycle_seconds))
+
+
 def once(value):
+    started=time.monotonic()
     d=build(value);state=d['state'];raw=regular_bytes(state/'registry.json',8192)
     if hashlib.sha256(raw).hexdigest()!=value['registry_sha256']:raise ValueError('state origin changed')
     registry=strict_json(raw)
@@ -99,16 +112,11 @@ def once(value):
         'decisions','reconciler','policy','calendar','sources')},repair_decisions=d['repairs'],
         authorization=d['approval'],continuity=continuity,limits=RiskLimits(),snapshots=d['data'].snapshots)
     result=coordinator.tick();_publish(value['publish'],result)
-    session=d['calendar'].at(datetime.now(timezone.utc))
-    # The pristine daily baseline is retained; held-account days require an
-    # actual observation within 30s of close, not an invented closing price.
-    delay=180 if session else 900
-    if session:
-        remaining=(session.closes-datetime.now(timezone.utc)).total_seconds()
-        if 15<remaining<195:delay=max(5,remaining-15)
-        elif 0<remaining<=15:delay=15
-    if result['status'] in ('entry_submitted','close_requested','close_recovery','protection_repair_dispatched'):
-        delay=5
+    now=datetime.now(timezone.utc)
+    session=d['calendar'].at(now)
+    remaining=(session.closes-now).total_seconds() if session else None
+    delay=_next_check_delay(result['status'],remaining_to_close=remaining,
+                            cycle_seconds=time.monotonic()-started)
     return dict(status=result['status'],mode='paper',next_check_seconds=delay)
 
 
