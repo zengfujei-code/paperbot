@@ -25,6 +25,27 @@ class PilotDashboardTests(unittest.TestCase):
         self.assertTrue(r['execution_enabled']);self.assertEqual(r['holdings'][0]['symbol'],'AAPL')
         self.assertFalse(r['formal_strategy_accepted']);self.assertNotIn('PRIVATE',json.dumps(r))
 
+    def test_open_stop_is_allowlisted_and_invalid_or_old_details_are_distinct(self):
+        self.assertIsNone(self.read()['open_orders'])
+        order=dict(symbol='AAPL',side='sell',kind='stop',quantity=2,filled_quantity=0,status='new',
+            time_in_force='gtc',limit_price_usd=None,stop_price_usd=187.50,
+            updated_at=self.now-12,broker_order_id='PRIVATE_ORDER',client_order_id='PRIVATE_CLIENT')
+        self.value['open_orders']=[order]
+        result=self.read()
+        self.assertEqual(result['open_orders'][0]['stop_price_usd'],187.50)
+        self.assertNotIn('PRIVATE',json.dumps(result))
+        for change in (dict(filled_quantity=2),dict(stop_price_usd=None),dict(limit_price_usd=180),
+                       dict(updated_at=self.now),dict(status='filled'),dict(kind='market')):
+            with self.subTest(change=change):
+                self.value['open_orders']=[{**order,**change}]
+                invalid=self.read()
+                self.assertIsNone(invalid['open_orders'])
+                self.assertTrue(invalid['accounting_ok'])
+        self.value['open_orders']=[]
+        self.assertIsNone(self.read()['open_orders'])
+        self.value['open_orders_count']=0
+        self.assertEqual(self.read()['open_orders'],[])
+
     def test_stale_dead_worker_or_wrong_profit_never_show_verified_pnl(self):
         for change in (dict(generated_at=self.now-1001),dict(profit_usd=5),dict(live_authorized=True),dict(mode='live')):
             original=dict(self.value);self.value.update(change)

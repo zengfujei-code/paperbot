@@ -141,6 +141,18 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(result['holdings'][0]['symbol'],'AAPL');self.assertEqual(result['holdings'][0]['quantity'],5)
         self.assertEqual(result['open_orders_count'],1);self.assertEqual(result['profit_usd'],0)
 
+        orders=result['open_orders']
+        self.assertEqual(len(orders),1)
+        order=orders[0]
+        self.assertEqual((order['symbol'],order['side'],order['kind'],order['quantity'],order['filled_quantity'],order['time_in_force']),
+                         ('AAPL','sell','stop',5,0,'day'))
+        self.assertGreater(order['stop_price_usd'],0)
+        self.assertIsNone(order['limit_price_usd'])
+        self.assertNotIn('client_order_id',order)
+        self.assertNotIn('broker_order_id',order)
+        with patch.object(p.ledger,'all_orders',return_value=[]):
+            self.assertIsNone(c._report('observing_signal',cycle=p.cycle)['open_orders'])
+
     def coordinator(self,snapshots=lambda symbols:{}):
         p=self.f
         return self.m.PilotCoordinator(broker=p.n.broker,ledger=p.ledger,book=p.f.book,

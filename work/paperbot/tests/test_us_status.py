@@ -193,7 +193,9 @@ assert.equal(node('statusStrip').dataset.health,'error');
     @unittest.skipUnless(shutil.which('node'),'Node is only required for browser-script verification')
     def test_browser_displays_actual_stock_rows_and_clears_them_after_failure(self):
         self.run_dashboard_script("""
-const snapshot={details_ok:true,positions_count:1,open_orders_count:0,
+const snapshot={details_ok:true,positions_count:1,open_orders_count:1,
+ open_orders:[{symbol:'AAPL',side:'sell',kind:'stop',quantity:2,filled_quantity:0,stop_price_usd:187.50,
+    status:'new',time_in_force:'gtc',updated_at:1700000000}],
  holdings:[{symbol:'AAPL',quantity:2,average_cost_usd:200,reference_price_usd:202,unrealized_usd:4}],
  recent_trades:[{symbol:'AAPL',side:'buy',quantity:2,average_price_usd:200,reported_at:1700000000,time_kind:'filled_at',status:'filled'}],
  analysis:{decisions:[{symbol:'MSFT',features:{last_price_usd:410.25,volume_ratio:1.2}}]}};
@@ -202,12 +204,14 @@ assert.match(node('holdingList').textContent,/AAPL/);
 assert.match(node('holdingList').textContent,/200.00/);
 assert.match(node('tradeList').textContent,/买入/);
 assert.equal(node('symbol').textContent,'AAPL');
+assert.match(node('openOrdersList').textContent,/AAPL.*187[.]50/);
+assert.doesNotMatch(node('tradeList').textContent,/187[.]50/);
 node('tickerList').children[1].listeners.click();
 assert.equal(node('symbol').textContent,'MSFT');
 assert.equal(node('lastPrice').textContent,'$410.25');
 assert.equal(node('volumeRatio').textContent,'1.20×');
 await vm.runInContext('refresh()',context);
-for (const id of ['holdingList','tradeList','tickerList']) assert.doesNotMatch(node(id).textContent,/AAPL|MSFT/);
+for (const id of ['holdingList','tradeList','tickerList','openOrdersList']) assert.doesNotMatch(node(id).textContent,/AAPL|MSFT/);
 assert.equal(node('lastPrice').textContent,'—');
 """)
 

@@ -350,13 +350,47 @@ def _us_details(value, generated, account_at, digest, now):
         history_window_limited=value['history_window_limited'])
 
 
+def _us_open_orders(value, count, generated):
+    """Display only bounded fields from a verified paper order snapshot."""
+    if count==0:
+        return []
+    rows=value.get('open_orders')
+    if not isinstance(rows,list) or len(rows)!=min(count,20):
+        return None
+    statuses=('open','new','accepted','pending_new','accepted_for_bidding','partially_filled',
+              'pending_cancel','pending_replace','done_for_day','suspended','calculated','stopped')
+    result=[]
+    try:
+        for row in rows:
+            symbol=row['symbol'];side=row['side'];kind=row['kind'];qty=row['quantity'];filled=row['filled_quantity']
+            at=_number(row.get('updated_at'));status=row['status'];tif=row['time_in_force']
+            if (not isinstance(symbol,str) or not re.fullmatch(r'[A-Z][A-Z0-9.\-/]{0,19}',symbol)
+                    or side not in ('buy','sell') or type(qty) is not int or type(filled) is not int
+                    or not 0<=filled<qty<=1000000 or at is None or not 0<at<=generated
+                    or status not in statuses or tif not in ('day','gtc')
+                    or (status=='partially_filled' and not filled)):
+                return None
+            limit=_number(row.get('limit_price_usd'));stop=_number(row.get('stop_price_usd'))
+            valid_limit=(kind=='limit' and limit is not None and 0<limit<=1000000
+                         and row.get('stop_price_usd') is None)
+            valid_stop=(kind=='stop' and side=='sell' and stop is not None and 0<stop<=1000000
+                        and row.get('limit_price_usd') is None)
+            if not (valid_limit or valid_stop):
+                return None
+            result.append(dict(symbol=symbol,side=side,kind=kind,quantity=qty,filled_quantity=filled,status=status,
+                               time_in_force=tif,limit_price_usd=limit,stop_price_usd=stop,updated_at=at))
+    except (KeyError,TypeError,AttributeError):
+        return None
+    return result
+
+
 def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> dict[str, Any]:
     now=time.time() if now is None else now
     result=dict(mode='paper',phase='experimental_pilot',execution_enabled=False,capital_usd=10000,
         formal_strategy_accepted=False,system_status='试运行状态待核验',accounting_ok=False,
         equity_usd=None,cash_usd=None,profit_usd=None,return_pct=None,positions_count=None,open_orders_count=None,
         observed_at=None,observing_started_at=None,paper_started_at=None,details_ok=False,
-        holdings=[],recent_trades=[],holdings_limited=False,history_window_limited=False,
+        holdings=[],recent_trades=[],open_orders=None,holdings_limited=False,history_window_limited=False,
         analysis=read_us_analysis(now=now),model=read_us_model(now=now),
         scan=dict(status='unavailable',as_of=None,pool_size=None,checked_count=None,candidate_count=None))
     def read(target):
@@ -407,7 +441,9 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
             and abs(numbers['equity_usd']-10000-numbers['profit_usd'])<.011
             and abs(numbers['profit_usd']/100-numbers['return_pct'])<.000001
             and abs(numbers['cash_usd']+sum(h['quantity']*h['reference_price_usd'] for h in details['holdings'])-numbers['equity_usd'])<.011)
-        if good:result.update(numbers,accounting_ok=True,**details)
+        if good:
+            result.update(numbers,accounting_ok=True,**details)
+            result['open_orders']=_us_open_orders(value,details['open_orders_count'],generated)
         result['scan']=read_us_snapshot(US_STATUS_PATH,now=now,pilot_path=None)['scan']
         return result
     except (OSError,ValueError,TypeError,KeyError,OverflowError):return result
@@ -420,7 +456,7 @@ def read_us_snapshot(path: Path = US_STATUS_PATH, *, now: float | None = None, p
         system_status='状态暂时不可用',accounting_ok=False,equity_usd=None,cash_usd=None,
         profit_usd=None,return_pct=None,positions_count=None,open_orders_count=None,
         observed_at=None,observing_started_at=None,paper_started_at=None,
-        details_ok=False,holdings=[],recent_trades=[],holdings_limited=False,history_window_limited=False,
+        details_ok=False,holdings=[],recent_trades=[],open_orders=None,holdings_limited=False,history_window_limited=False,
         analysis=read_us_analysis(now=now),model=read_us_model(now=now),
         scan=dict(status='unavailable',as_of=None,pool_size=None,checked_count=None,candidate_count=None))
     try:
@@ -563,7 +599,7 @@ th,td {padding:10px 12px;border-bottom:1px solid var(--line)}
 tbody tr:last-child td {border-bottom:0}
 td:first-child {font-weight:700;color:var(--accent)}
 td.empty-cell {font-weight:400;color:var(--muted);white-space:normal;padding:19px 13px}
-.scan {margin-top:17px}
+.scan,.open-orders {margin-top:17px}
 .scan .facts {grid-template-columns:repeat(4,minmax(0,1fr));border:0;border-radius:0}
 .scan .stat {border-bottom:0;border-right:1px solid var(--line)}
 .scan .stat:last-child {border-right:0}
@@ -605,7 +641,7 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
   <a class="brand" href="/us" aria-label="Paperbot 美股看板首页"><span class="brand-mark" aria-hidden="true">
     <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 19h18M5 14l4-4 4 2 6-7m-4 0h4v4"/></svg>
   </span>Paperbot</a>
-  <nav aria-label="看板导航"><a href="#overview">账户总览</a><a href="#stocks">股票</a><a href="#ai">AI 分析</a><a href="#activity">交易记录</a></nav>
+  <nav aria-label="看板导航"><a href="#overview">账户总览</a><a href="#stocks">股票</a><a href="#ai">AI 分析</a><a href="#activity">交易记录</a><a href="#open-orders">未结订单</a></nav>
   <div class="top-right"><span class="tag">模拟盘</span><button type="button" class="refresh" id="refresh">刷新数据</button></div>
 </div></header>
 <main class="wrap" id="overview">
@@ -661,6 +697,13 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
       </table></div>
     </section>
   </div>
+  <section class="panel open-orders" id="open-orders" aria-labelledby="openOrdersTitle">
+    <div class="panel-head"><div><h2 id="openOrdersTitle">未结订单</h2><p class="hint" id="openOrdersHint">等待订单快照</p></div><span class="tag">模拟委托</span></div>
+    <div class="table-wrap" tabindex="0" aria-label="未结订单表"><table>
+      <thead><tr><th scope="col">股票</th><th scope="col">方向 / 类型</th><th scope="col">委托股数</th><th scope="col">已成交</th><th scope="col">限价 / 止损价 · USD</th><th scope="col">有效期</th><th scope="col">状态</th><th scope="col">最近更新</th></tr></thead>
+      <tbody id="openOrdersList"><tr><td colspan="8" class="empty-cell">等待核验</td></tr></tbody>
+    </table></div>
+  </section>
   <section class="panel scan" aria-labelledby="scanTitle">
     <div class="panel-head"><div><h2 id="scanTitle">行情扫描</h2><p class="hint" id="scanStatus">等待扫描状态</p></div><span class="tag">Alpaca IEX</span></div>
     <dl class="facts"><div class="stat"><dt>股票池</dt><dd id="pool">—</dd></div><div class="stat"><dt>本轮已检查</dt><dd id="checked">—</dd></div><div class="stat"><dt>本轮候选</dt><dd id="candidates">—</dd></div><div class="stat"><dt>扫描时间</dt><dd id="scanTime">—</dd></div></dl>
@@ -700,12 +743,12 @@ const quantReasons = {insufficient_bars:'行情样本不足，等待指标预热
 let selected = null;
 let latest = {};
 let busy = false;
-function table(id, rows, empty) {
+function table(id, rows, empty, columns=6) {
   const target = $(id);
   if (!rows.length) {
     const tr = make('tr');
     const cell = make('td',empty,'empty-cell');
-    cell.colSpan = 6;
+    cell.colSpan = columns;
     tr.append(cell);
     target.replaceChildren(tr);
     return;
@@ -730,9 +773,18 @@ function paintStocks(d) {
     t.status === 'filled' ? '全部成交' : '部分成交',timestamp(t.reported_at) + (t.time_kind === 'filled_at' ? '' : ' 更新')
   ]), valid ? '当前记录范围内暂无模拟成交' : '成交记录暂待核验');
   const openCount = valid ? d.open_orders_count : null;
-  const orders = openCount === 0 ? '当前无未结订单' : Number.isInteger(openCount) ?
-    '未结订单 ' + count(openCount) + ' 笔 · 仅有数量' : '未结订单待核验';
-  text('orderNote',orders + (valid && d.history_window_limited ? ' · 成交仅展示最近记录' : ''));
+  text('orderNote',valid ? (d.history_window_limited ? '仅展示最近的成交记录' : '模拟券商成交记录') : '成交记录待核验');
+  const pending = valid ? list(d.open_orders) : [];
+  const states = {open:'待成交',new:'待成交',accepted:'已受理',pending_new:'待受理',
+    accepted_for_bidding:'等待报价',partially_filled:'部分成交',pending_cancel:'撤单处理中',
+    pending_replace:'修改处理中',done_for_day:'当日已暂停',suspended:'暂停',calculated:'清算处理中',stopped:'已锁定'};
+  text('openOrdersHint',Number.isInteger(openCount) ? count(openCount) + ' 笔未结委托 · 快照 ' + timestamp(d.observed_at) +
+    (pending.length && openCount > pending.length ? ' · 仅展示最近 20 笔' : '') : '订单快照待核验');
+  table('openOrdersList',pending.map(o => [o.symbol,
+    (o.side === 'buy' ? '买入' : '卖出') + (o.kind === 'stop' ? '止损' : '限价'),
+    quantity(o.quantity),quantity(o.filled_quantity),money(o.kind === 'stop' ? o.stop_price_usd : o.limit_price_usd),
+    o.time_in_force === 'gtc' ? '撤单前有效' : '当日有效',states[o.status] || '待核验',timestamp(o.updated_at)
+  ]),openCount === 0 ? '当前无未结订单' : Number.isInteger(openCount) ? '订单数量已知，明细尚待核验' : '未结订单待核验',8);
 }
 function paintModel(model, symbol) {
   const m = model || {};

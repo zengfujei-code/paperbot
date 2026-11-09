@@ -101,7 +101,7 @@ class PilotCoordinator:
             generated_at=now.timestamp(),status=status,action=action,symbol=symbol,reasons=list(reasons),
             execution_enabled=True,formal_strategy_accepted=False,live_authorized=False,
             accounting_ok=False,cash_usd=None,equity_usd=None,profit_usd=None,return_pct=None,
-            positions_count=None,open_orders_count=None,holdings=[],recent_trades=[],
+            positions_count=None,open_orders_count=None,open_orders=None,holdings=[],recent_trades=[],
             entries_paused=None,orders_halted=None,started_at=None)
         try:
             c=self.controls.read(now=now);report.update(entries_paused=c.pause_entries,orders_halted=c.halt_orders)
@@ -111,19 +111,29 @@ class PilotCoordinator:
                 'continuity_unavailable','authorization_unavailable','cycle_unavailable','strategy_changed')
             if cycle is not None:
                 book=self.book.snapshot();a=book.account;r=book.receipt.result
+                records=self.ledger.all_orders()
                 if (book.receipt==cycle.book_receipt and r.reconciled
-                        and cycle.orders_sha256==_hash(_json(self.ledger.all_orders()))
+                        and cycle.orders_sha256==_hash(_json(records))
                         and 0<=(now-book.receipt.as_of).total_seconds()<=60):
                     from .native_reconciler import _expected
                     costs={p.symbol:p.average_cost_usd for p in r.inventory}
-                    orders=_expected(self.ledger.all_orders())
-                    open_count=sum(o['status'] not in ('filled','canceled','expired','rejected','held') for o in orders.values())
+                    from .native_orders import TERMINAL
+                    orders=_expected(records)
+                    open_rows=[o for o in orders.values() if o['status'] not in TERMINAL and o['status']!='held']
+                    open_count=len(open_rows)
                     report.update(accounting_ok=True,cash_usd=float(a.cash_usd),equity_usd=float(a.equity_usd),
                         profit_usd=float(r.profit_usd),return_pct=float(r.profit_usd)/100,
                         positions_count=len(a.positions),open_orders_count=open_count,
                         holdings=[dict(symbol=p.symbol,quantity=p.quantity,average_cost_usd=float(costs[p.symbol]),
                             reference_price_usd=float(p.reference_price_usd),unrealized_usd=float(
                             p.market_value_usd-costs[p.symbol]*p.quantity)) for p in a.positions][:20])
+                    if cycle.ready_for_risk:
+                        report['open_orders']=[dict(symbol=o['symbol'],side=o['side'],kind=o['kind'],
+                            quantity=o['quantity'],filled_quantity=o['filled_quantity'],status=o['status'],
+                            time_in_force=o['tif'],limit_price_usd=float(o['limit']) if o['limit'] is not None else None,
+                            stop_price_usd=float(o['stop']) if o['stop'] is not None else None,
+                            updated_at=o['updated'].timestamp())
+                            for o in sorted(open_rows,key=lambda o:o['updated'],reverse=True)[:20]]
                     trades=[]
                     for o in orders.values():
                         if o['filled_quantity']:
