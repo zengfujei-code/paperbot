@@ -31,14 +31,16 @@ class PilotTests(unittest.TestCase):
         self.policy=replace(self.f.policy,policy=replace(self.f.policy.policy,acceptance_sha256=self.digest))
         self.approval=self.m.PilotAuthorization(self.path,self.digest)
 
-    def test_next_close_check_budgets_the_observed_cycle_duration(self):
+    def test_next_close_check_targets_the_account_receipt_time(self):
         from paperbot_us.pilot_runner import _next_check_delay
 
-        # A 32-second cycle finishing 126 seconds before close should start
-        # early enough to finish inside the final 30-second window.
-        wait=_next_check_delay('cycle_unavailable',remaining_to_close=126,cycle_seconds=32)
-        self.assertEqual(wait,79)
-        self.assertEqual(126-wait-32,15)
+        # Quote and decision work continued 26 seconds after the account read.
+        # Aim for the receipt at close minus 15s, even if the cycle ends later.
+        wait = _next_check_delay('inputs_unavailable',remaining_to_close=90,
+                                 cycle_seconds=65,account_seconds=39)
+        self.assertEqual(wait,36)
+        self.assertEqual(90-wait-39,15)
+        self.assertEqual(_next_check_delay('cycle_unavailable',remaining_to_close=126,cycle_seconds=32),79)
         self.assertEqual(_next_check_delay('observing_signal',remaining_to_close=250,cycle_seconds=90),145)
         self.assertEqual(_next_check_delay('observing_signal',remaining_to_close=1000,cycle_seconds=32),180)
         self.assertEqual(_next_check_delay('observing_signal',remaining_to_close=10,cycle_seconds=32),15)
@@ -98,6 +100,40 @@ class PilotTests(unittest.TestCase):
             result=coordinator.tick()
         self.assertEqual(result['status'],'inputs_unavailable')
         self.assertFalse(result['formal_strategy_accepted']);self.assertEqual(len(p.ledger.all_orders()),1)
+
+    def test_offsession_accounting_advances_risk_history_without_enabling_entries(self):
+        p = self.f
+        self.now = p.n.now = max(s.closes for s in p.f.calendar.sessions.values()) + timedelta(seconds=1)
+        coordinator = self.m.PilotCoordinator(
+            broker=p.n.broker, ledger=p.ledger, book=p.f.book, baselines=p.f.baselines,
+            controls=p.d.controls, decisions=p.d.store, repair_decisions=None,
+            reconciler=p.n.reconciler, policy=self.policy, authorization=self.approval,
+            continuity=lambda:None, sources=p.d.sources, calendar=p.f.calendar,
+            limits=p.limits, snapshots=lambda symbols:self.fail('unexpected quote request'),
+            clock=lambda:self.now)
+        previous = p.f.baselines.replay()
+        first_call = len(p.n.calls)
+        result = coordinator.tick()
+        self.assertEqual(result['status'],'reconciliation_pending')
+        self.assertEqual(result['reasons'],['native_protection_out_of_session_exposure'])
+        self.assertTrue(result['accounting_ok'])
+        self.assertEqual(coordinator.account_received_at,p.f.book.snapshot().account.received_at)
+        current = p.f.baselines.replay()
+        self.assertGreater(current.book_sequence,previous.book_sequence)
+        self.assertEqual(current.book_sequence,p.f.book.snapshot().receipt.sequence)
+        self.assertFalse(current.entries_ready)
+        self.assertIn('native_cleanup_only',current.findings)
+        self.assertTrue(p.n.calls[first_call:])
+        self.assertTrue(all(method=='GET' for method,_ in p.n.calls[first_call:]))
+
+        # A genuinely mismatched broker view does not advance the risk archive.
+        p.n.positions[0]['qty_available'] = '5'
+        self.now += timedelta(seconds=1)
+        p.n.now = self.now
+        result = coordinator.tick()
+        self.assertEqual(result['status'],'reconciliation_pending')
+        self.assertIn('available_share_mismatch',result['reasons'])
+        self.assertEqual(p.f.baselines.replay(),current)
 
     def test_continuity_failure_prevents_all_broker_requests(self):
         p=self.f;calls=[]

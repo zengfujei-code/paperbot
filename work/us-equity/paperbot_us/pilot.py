@@ -93,10 +93,12 @@ class PilotCoordinator:
         self.snapshots=snapshots;self.clock=clock or (lambda:datetime.now(timezone.utc))
         self.lock_path=ledger.path.with_name('execution-global')
         self.result=None
+        self.account_received_at = None
 
     def now(self):return utc_time(self.clock())
 
     def _report(self,status,*,symbol=None,action='wait',reasons=(),cycle=None):
+        self.account_received_at = None
         now=self.now();report=dict(schema=1,mode='paper',phase='experimental_pilot',capital_usd=10000,
             generated_at=now.timestamp(),status=status,action=action,symbol=symbol,reasons=list(reasons),
             execution_enabled=True,formal_strategy_accepted=False,live_authorized=False,
@@ -117,6 +119,7 @@ class PilotCoordinator:
                     from .native_reconciler import _expected
                     costs={p.symbol:p.average_cost_usd for p in r.inventory}
                     orders=_expected(self.ledger.all_orders())
+                    self.account_received_at = a.received_at
                     open_count=sum(o['status'] not in ('filled','canceled','expired','rejected','held') for o in orders.values())
                     report.update(accounting_ok=True,cash_usd=float(a.cash_usd),equity_usd=float(a.equity_usd),
                         profit_usd=float(r.profit_usd),return_pct=float(r.profit_usd)/100,
@@ -204,6 +207,13 @@ class PilotCoordinator:
                         RepairPaperReader(self.broker).recover(self.ledger,row['intent_id'],repair['identity'])
         cycle=self.reconciler.refresh()
         if not cycle.ready_for_risk:
+            if cycle.findings == ('native_protection_out_of_session_exposure',):
+                now = self.now()
+                if self.calendar.at(now) is None:
+                    # Preserve reconciled equity and the book prefix while the
+                    # protection warning continues to veto order admission.
+                    self.baselines.observe_accounting(book=self.book, ledger=self.ledger,
+                                                      cycle=cycle, calendar=self.calendar, now=now)
             return self._repair_or_wait(cycle,control)
         self.baselines.observe(book=self.book,cycle=cycle,calendar=self.calendar,now=self.now())
         if self.calendar.at(self.now()) is None:return self._report('market_closed',cycle=cycle)

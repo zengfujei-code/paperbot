@@ -85,20 +85,23 @@ def initialize(value):
         registry_sha256=hashlib.sha256((state/'registry.json').read_bytes()).hexdigest())
 
 
-def _next_check_delay(status, *, remaining_to_close, cycle_seconds):
+def _next_check_delay(status, *, remaining_to_close, cycle_seconds, account_seconds=None):
     if status in ('entry_submitted','close_requested','close_recovery','protection_repair_dispatched'):
         return 5
     if remaining_to_close is None:
         return 900
     if remaining_to_close<=15:
         return 15
-    # Budget the last measured cycle before aiming for the closing window.
-    # The baseline still requires a genuine observation before close.
-    return min(180,max(5,remaining_to_close-15-cycle_seconds))
+    # The close checkpoint uses the broker receipt time. Work after that
+    # receipt, such as evaluating quotes, does not belong in this estimate.
+    if account_seconds is None or not 0 <= account_seconds <= cycle_seconds:
+        account_seconds = cycle_seconds
+    return min(180,max(5,remaining_to_close-15-account_seconds))
 
 
 def once(value):
     started=time.monotonic()
+    started_at = datetime.now(timezone.utc)
     d=build(value);state=d['state'];raw=regular_bytes(state/'registry.json',8192)
     if hashlib.sha256(raw).hexdigest()!=value['registry_sha256']:raise ValueError('state origin changed')
     registry=strict_json(raw)
@@ -115,8 +118,10 @@ def once(value):
     now=datetime.now(timezone.utc)
     session=d['calendar'].at(now)
     remaining=(session.closes-now).total_seconds() if session else None
+    receipt_at = coordinator.account_received_at
+    account_seconds = None if receipt_at is None else (receipt_at - started_at).total_seconds()
     delay=_next_check_delay(result['status'],remaining_to_close=remaining,
-                            cycle_seconds=time.monotonic()-started)
+                            cycle_seconds=time.monotonic()-started,account_seconds=account_seconds)
     return dict(status=result['status'],mode='paper',next_check_seconds=delay)
 
 
