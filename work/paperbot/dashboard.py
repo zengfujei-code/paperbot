@@ -671,6 +671,7 @@ section[id] {scroll-margin-top:20px}
 .panel-body {padding:14px 17px 17px}
 .tickers {display:flex;flex-wrap:wrap;gap:7px;min-height:23px;margin-bottom:12px}
 .ticker {padding:4px 10px;border:1px solid var(--line);border-radius:5px;background:transparent;color:var(--muted);font-weight:650}
+.ticker-name {margin-left:6px;font-size:12px;font-weight:500}
 .ticker:hover {background:var(--raised);color:var(--ink)}
 .ticker[aria-pressed="true"] {background:#233a61;border-color:#597ab8;color:var(--ink)}
 .quote {display:flex;justify-content:space-between;gap:10px;align-items:center;background:#0e1727;border:1px solid var(--line);border-radius:6px;padding:11px 13px;margin-bottom:11px}
@@ -1067,13 +1068,16 @@ function paintSymbol(d) {
     const buttons = symbols.map(s => {
       const button = make('button',s,'ticker');
       button.type = 'button';
+      button.dataset.symbol = s;
+      const profile = companyProfiles.get(s);
+      if (profile) button.append(make('span',' ' + profile[0],'ticker-name'));
       button.addEventListener('click',() => { selected = s; paintSymbol(latest); });
       return button;
     });
     tickerList.replaceChildren(...(buttons.length ? buttons : [make('span','本轮暂无股票快照','hint')]));
   }
   for (const button of tickerList.children) {
-    if (button.tagName === 'BUTTON') button.setAttribute('aria-pressed',String(button.textContent === selected));
+    if (button.tagName === 'BUTTON') button.setAttribute('aria-pressed',String(button.dataset.symbol === selected));
   }
   const row = rows.find(item => item.symbol === selected);
   const holding = positions.find(item => item.symbol === selected);
