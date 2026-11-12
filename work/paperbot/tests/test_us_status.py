@@ -209,6 +209,19 @@ assert.equal(node('statusStrip').dataset.health,'error');
 """)
 
     @unittest.skipUnless(shutil.which('node'),'Node is only required for browser-script verification')
+    def test_browser_uses_one_open_order_count_for_summary_and_details(self):
+        self.run_dashboard_script("""
+vm.runInContext("paint({accounting_ok:true, details_ok:true, open_orders_count:1, broker_open_orders:{count:0, orders:[], observed_at:1700000000}})",context);
+assert.equal(node('orders').textContent,'0');
+assert.match(node('openOrdersHint').textContent,/0 笔未结委托.*本地对账 1 笔/);
+assert.match(node('openOrdersList').textContent,/当前无未结订单/);
+vm.runInContext("paint({accounting_ok:true, details_ok:false, open_orders_count:2})",context);
+assert.equal(node('orders').textContent,'2');
+assert.match(node('openOrdersHint').textContent,/2 笔未结委托.*本地对账快照/);
+assert.match(node('openOrdersList').textContent,/明细尚待核验/);
+""")
+
+    @unittest.skipUnless(shutil.which('node'),'Node is only required for browser-script verification')
     def test_browser_displays_actual_stock_rows_and_clears_them_after_failure(self):
         self.run_dashboard_script("""
 const snapshot={details_ok:true,positions_count:1,open_orders_count:1,
@@ -235,6 +248,12 @@ assert.equal(node('tickerList').children[0].attributes['aria-pressed'],'false');
 assert.equal(node('tickerList').children[1].attributes['aria-pressed'],'true');
 vm.runInContext("paintCompany('TIMB')",context);
 assert.match(node('companyDescription').textContent,/巴西电信运营商/);
+for (const [symbol,name,business] of [['OPCH','Option Care Health（输注护理）','输注治疗'],['NLY','安纳利资本管理','住房抵押贷款'],['NCLH','挪威邮轮控股','邮轮']]) {
+  vm.runInContext('paintCompany('+JSON.stringify(symbol)+')',context);
+  assert.equal(node('companyName').textContent,name);
+  assert.match(node('companyDescription').textContent,new RegExp(business));
+  assert.ok(node('companySource').attributes.href.startsWith('https://'));
+}
 vm.runInContext("paintCompany('UNLISTED')",context);
 assert.match(node('companyDescription').textContent,/暂无已核验/);
 assert.equal(node('companySource').hidden,true);

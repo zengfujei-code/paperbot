@@ -873,6 +873,9 @@ const tone = value => value > 0 ? 'positive' : value < 0 ? 'negative' : '';
 const list = rows => Array.isArray(rows) ? rows : [];
 const companyProfiles = new Map([
   ['TIMB',['巴西 TIM（TIM S.A.）','电信 · 存托股份','巴西电信运营商，为个人和企业提供移动通信、固定宽带及企业通信服务。TIMB 是其在纽交所交易的美国存托股份。','https://www.sec.gov/Archives/edgar/data/1826168/000129281426001915/timbform20f_2025.htm']],
+  ['OPCH',['Option Care Health（输注护理）','医疗服务','为美国急性病和慢性病患者提供居家或门诊输注治疗及相关护理服务。','https://investors.optioncarehealth.com/']],
+  ['NLY',['安纳利资本管理','抵押贷款类房地产投资信托','投资美国住房抵押贷款相关资产，业务涵盖机构抵押贷款支持证券、住宅信贷和抵押贷款服务权。','https://www.annaly.com/what-we-do']],
+  ['NCLH',['挪威邮轮控股','旅游 · 邮轮','经营 Norwegian Cruise Line、Oceania Cruises 和 Regent Seven Seas Cruises 三个邮轮品牌，提供不同类型的邮轮度假航线。','https://www.nclhltd.com/investors/company-information']],
   ['AAPL',['苹果公司','消费电子','设计并销售 iPhone、Mac、iPad 和可穿戴设备，同时提供 App Store、云存储及其他数字服务。','https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm']],
   ['MSFT',['微软','软件与云服务','提供 Azure 云服务、Microsoft 365 办公软件、Windows 和 Xbox 等产品与服务。','https://www.microsoft.com/investor/reports/ar26/']],
   ['AMD',['超威半导体','半导体','设计用于个人电脑、游戏设备和数据中心的处理器、图形芯片及 AI 加速器。','https://www.sec.gov/Archives/edgar/data/2488/000000248826000018/amd-20251227.htm']],
@@ -931,8 +934,9 @@ function paintStocks(d) {
     t.status === 'filled' ? '全部成交' : '部分成交',timestamp(t.reported_at) + (t.time_kind === 'filled_at' ? '' : ' 更新')
   ]), valid ? '当前记录范围内暂无模拟成交' : '成交记录暂待核验');
   const brokerOrders = d.broker_open_orders;
-  const localOpenCount = valid ? d.open_orders_count : null;
+  const localOpenCount = valid || d.accounting_ok === true ? d.open_orders_count : null;
   const openCount = brokerOrders ? brokerOrders.count : localOpenCount;
+  text('orders',count(openCount));
   text('orderNote',valid ? (d.history_window_limited ? '仅展示最近的成交记录' : '模拟券商成交记录') : '成交记录待核验');
   const pending = brokerOrders ? list(brokerOrders.orders) : valid ? list(d.open_orders) : [];
   const states = {open:'待成交',new:'待成交',accepted:'已受理',pending_new:'待受理',
@@ -1117,7 +1121,6 @@ function paint(d) {
     $(id).className = checked ? tone(value) : '';
   }
   text('positions',usableDetails || checked ? count(d.positions_count) : '—');
-  text('orders',usableDetails || checked ? count(d.open_orders_count) : '—');
   text('pool',count(scan.pool_size));
   text('checked',count(scan.checked_count));
   text('candidates',count(scan.candidate_count));
