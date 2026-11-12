@@ -1,0 +1,32 @@
+[Unit]
+Description=Paperbot 30-day paper account evidence report
+After=paperbot-us-pilot.service
+
+[Service]
+Type=oneshot
+User=paperbot-us
+Group=paperbot-us
+WorkingDirectory=/opt/ai-papertrade/us-pilot-evidence/current
+ExecStart=/usr/bin/python3 -B /opt/ai-papertrade/us-pilot-evidence/current/pilot_evidence.py --output=/var/lib/paperbot-us-pilot-evidence
+StateDirectory=paperbot-us-pilot-evidence
+StateDirectoryMode=0700
+ReadOnlyPaths=/var/lib/paperbot-us-pilot
+InaccessiblePaths=-/opt/ai-papertrade/secrets
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+MemoryMax=160M
+TasksMax=12
+CPUQuota=30%
+Nice=12
+TimeoutStartSec=90
