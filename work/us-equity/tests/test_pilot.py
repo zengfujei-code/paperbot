@@ -147,6 +147,66 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(calls,[]);self.assertEqual(result['status'],'continuity_unavailable')
         self.assertNotIn('PRIVATE',_json(result))
 
+    def test_near_close_equity_mismatch_retries_full_read_once(self):
+        p=self.f
+        session=p.f.calendar.at(self.now)
+        self.now=p.n.now=session.closes-timedelta(seconds=15)
+        p.n.f.parent['updated_at']=self.now.isoformat()
+        p.n.f.child['updated_at']=self.now.isoformat()
+        p.n.visible=[deepcopy(p.n.f.child)]
+        original=p.n.broker._transport
+        equity=iter(('9999','10000'))
+        request_count=0
+
+        def transport(method,url,headers,body):
+            nonlocal request_count
+            result=original(method,url,headers,body)
+            if urlsplit(url).path=='/v2/account':
+                request_count+=1
+                return HttpReply(200,{**p.n.account,'equity':next(equity)})
+            return result
+
+        first=len(p.n.calls)
+        with patch.object(p.n.broker,'_transport',side_effect=transport), \
+                patch.object(p.d.sources.bridge,'latest_review') as evaluate:
+            result=self.coordinator().tick()
+        self.assertEqual(request_count,2)
+        evaluate.assert_not_called()
+        self.assertTrue(result['accounting_ok'])
+        self.assertEqual(result['reasons'],['close_account_recheck'])
+        self.assertTrue(all(method=='GET' for method,_ in p.n.calls[first:]))
+        self.assertTrue(p.f.book.snapshot().receipt.result.reconciled)
+        self.assertEqual(p.f.baselines.replay().book_sequence,p.f.book.snapshot().receipt.sequence)
+        state,_,_=p.f.baselines._load()
+        self.assertFalse(state['checkpoint']['disputed'])
+        self.assertEqual(state['checkpoint']['observed_at'],self.now.isoformat())
+
+    def test_near_close_equity_retry_remains_vetoed_on_second_mismatch(self):
+        p=self.f
+        session=p.f.calendar.at(self.now)
+        self.now=p.n.now=session.closes-timedelta(seconds=15)
+        p.n.f.parent['updated_at']=self.now.isoformat()
+        p.n.f.child['updated_at']=self.now.isoformat()
+        p.n.visible=[deepcopy(p.n.f.child)]
+        p.n.account['equity']='9999'
+        first=len(p.n.calls)
+        result=self.coordinator().tick()
+        calls=p.n.calls[first:]
+        self.assertEqual(calls.count(('GET','/v2/account')),2)
+        self.assertTrue(all(method=='GET' for method,_ in calls))
+        self.assertFalse(result['accounting_ok'])
+        self.assertEqual(result['status'],'reconciliation_pending')
+        self.assertEqual(result['reasons'],['equity_mismatch'])
+
+    def test_equity_mismatch_outside_close_window_gets_no_retry(self):
+        p=self.f
+        p.n.account['equity']='9999'
+        first=len(p.n.calls)
+        result=self.coordinator().tick()
+        self.assertEqual(p.n.calls[first:].count(('GET','/v2/account')),1)
+        self.assertFalse(result['accounting_ok'])
+        self.assertEqual(result['reasons'],['equity_mismatch'])
+
     def test_coordinator_sends_one_protected_paper_order_after_durable_decision(self):
         p=self.f;posts=[];original=p.n.broker._transport
         def transport(method,url,headers,body):

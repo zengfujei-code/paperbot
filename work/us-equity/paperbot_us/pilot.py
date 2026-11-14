@@ -206,6 +206,16 @@ class PilotCoordinator:
                     if repair['submission_claimed_at'] is not None:
                         RepairPaperReader(self.broker).recover(self.ledger,row['intent_id'],repair['identity'])
         cycle=self.reconciler.refresh()
+        close_recheck=False
+        if cycle.findings==('equity_mismatch',):
+            now=self.now()
+            session=self.calendar.at(now)
+            if session is not None and timedelta(0)<session.closes-now<=timedelta(seconds=30):
+                # Separate broker reads can straddle a price change. Take one new
+                # complete snapshot under the same lock while the close window
+                # is still open. Both attempts remain in the reconciliation log.
+                cycle=self.reconciler.refresh()
+                close_recheck=True
         if not cycle.ready_for_risk:
             if cycle.findings == ('native_protection_out_of_session_exposure',):
                 now = self.now()
@@ -220,6 +230,7 @@ class PilotCoordinator:
         if control.halt_orders:return self._report('orders_halted',cycle=cycle)
         closing=self._account_risk_close(cycle,control)
         if closing is not None:return closing
+        if close_recheck:return self._report('risk_veto',reasons=('close_account_recheck',),cycle=cycle)
         try:self.authorization.verify(policy=self.policy,limits=self.limits,now=self.now())
         except Exception:return self._report('trial_complete',cycle=cycle)
         try:source=self.sources.bridge.latest_review(self.sources.model_archive,source_archive=self.sources.quant_archive)
