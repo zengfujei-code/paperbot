@@ -10,7 +10,7 @@ from paperbot_us.data import Calendar, Session
 
 import test_native_admission
 from paperbot_us.orders import _json,_hash,_base
-from paperbot_us.risk import RiskLimits
+from paperbot_us.risk import Quote, RiskLimits
 
 
 class PilotScheduleTests(unittest.TestCase):
@@ -272,7 +272,8 @@ class PilotTests(unittest.TestCase):
         c=self.m.PilotCoordinator(broker=p.n.broker,ledger=p.ledger,book=p.f.book,
             baselines=p.f.baselines,controls=p.d.controls,decisions=p.d.store,repair_decisions=None,
             reconciler=p.n.reconciler,policy=self.policy,authorization=self.approval,continuity=lambda:None,
-            sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=quotes,clock=lambda:self.now)
+            sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=quotes,
+            quote_reader=lambda _:self.fail('entry requested close-only quotes'),clock=lambda:self.now)
         with patch.object(p.d.sources.bridge,'latest_review',return_value=p.source):result=c.tick()
         self.assertEqual(result['status'],'entry_submitted',result)
         self.assertEqual(len(posts),1);self.assertEqual(posts[0]['order_class'],'oto')
@@ -292,12 +293,13 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(result['holdings'][0]['symbol'],'AAPL');self.assertEqual(result['holdings'][0]['quantity'],5)
         self.assertEqual(result['open_orders_count'],1);self.assertEqual(result['profit_usd'],0)
 
-    def coordinator(self,snapshots=lambda symbols:{}):
+    def coordinator(self,snapshots=lambda symbols:{},**inputs):
         p=self.f
         return self.m.PilotCoordinator(broker=p.n.broker,ledger=p.ledger,book=p.f.book,
             baselines=p.f.baselines,controls=p.d.controls,decisions=p.d.store,repair_decisions=None,
             reconciler=p.n.reconciler,policy=self.policy,authorization=self.approval,continuity=lambda:None,
-            sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=snapshots,clock=lambda:self.now)
+            sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=snapshots,clock=lambda:self.now,
+            **inputs)
 
     def test_expired_pilot_still_recovers_existing_orders_without_new_exposure(self):
         c=self.coordinator();self.now+=timedelta(days=31)
@@ -317,6 +319,56 @@ class PilotTests(unittest.TestCase):
                 result=c._tick_locked()
         self.assertEqual(result['status'],'close_requested');self.assertTrue(close.called)
         self.assertFalse(model.called)
+
+    def test_account_loss_exit_uses_valid_quotes_without_recent_trades(self):
+        p = self.f
+        p.n.positions[0].update(current_price='128',market_value='640')
+        p.n.account.update(equity='9890')
+        reads = []
+
+        def quotes(symbols):
+            reads.append(symbols)
+            return {s:Quote(s, '128', '128.01', self.now, self.now) for s in symbols}
+
+        coordinator = self.coordinator(snapshots=lambda _:self.fail('exit requested trade snapshots'),
+                                       quote_reader=quotes)
+        with patch('paperbot_us.pilot.NativeCloseGateway.request') as request:
+            result = coordinator.tick()
+        self.assertEqual(result['status'], 'close_requested')
+        self.assertEqual(reads, [['AAPL']])
+        request.assert_called_once()
+
+    def test_account_loss_does_not_cancel_existing_stop_with_missing_quotes(self):
+        p = self.f
+        p.n.positions[0].update(current_price='128',market_value='640')
+        p.n.account.update(equity='9890')
+        coordinator = self.coordinator(quote_reader=lambda symbols:{})
+        first = len(p.n.calls)
+        with patch('paperbot_us.pilot.NativeCloseGateway.request') as request:
+            result = coordinator.tick()
+        self.assertEqual(result['status'], 'cycle_unavailable')
+        self.assertTrue(result['entries_paused'])
+        request.assert_not_called()
+        self.assertTrue(p.n.calls[first:])
+        self.assertTrue(all(method=='GET' for method,_ in p.n.calls[first:]))
+        stop = p.ledger.all_orders()[0]['native_stop']['stop']
+        self.assertIn(stop['status'], ('new', 'accepted'))
+
+    def test_stale_model_review_waits_without_fetching_order_market_inputs(self):
+        p = self.f
+        proof = p.source.read()
+        proof['quant']['record']['bar_ends_at'] = (self.now-timedelta(minutes=18)).timestamp()
+        reads = []
+        coordinator = self.coordinator(snapshots=lambda symbols:reads.append(symbols) or {})
+        with patch.object(p.d.sources.bridge, 'latest_review', return_value=SimpleNamespace(read=lambda:proof)):
+            with patch('paperbot_us.pilot.NativePaperGateway.submit') as buy, \
+                    patch('paperbot_us.pilot.NativeCloseGateway.request') as close:
+                result = coordinator.tick()
+        self.assertEqual(result['status'], 'waiting_for_model')
+        self.assertEqual(result['reasons'], ['model_input_stale'])
+        self.assertEqual(reads, [])
+        buy.assert_not_called()
+        close.assert_not_called()
 
     def test_protection_sender_not_sent_and_unknown_are_distinct_from_acknowledged(self):
         self.assertEqual(self.m.repair_status(SimpleNamespace(status='not_sent',request_sent=False)),

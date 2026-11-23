@@ -127,7 +127,8 @@ def once(value):
         decisions=d['decisions'],now=datetime.now(timezone.utc))
     coordinator=PilotCoordinator(**{k:d[k] for k in ('broker','ledger','book','baselines','controls',
         'decisions','reconciler','policy','calendar','sources')},repair_decisions=d['repairs'],
-        authorization=d['approval'],continuity=continuity,limits=RiskLimits(),snapshots=d['data'].snapshots)
+        authorization=d['approval'],continuity=continuity,limits=RiskLimits(),snapshots=d['data'].snapshots,
+        quote_reader=d['data'].quotes)
     result=coordinator.tick();_publish(value['publish'],result)
     now=datetime.now(timezone.utc)
     receipt_at = coordinator.account_received_at

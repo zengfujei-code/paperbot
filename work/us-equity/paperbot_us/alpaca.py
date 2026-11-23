@@ -14,7 +14,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .data import Bar, Calendar, DataQualityError, Session, Snapshot, utc_time
+from .data import Bar, Calendar, DataQualityError, Session, Snapshot, finite_number, utc_time
+from .risk import Quote
 
 DATA = 'https://data.alpaca.markets'
 PAPER = 'https://paper-api.alpaca.markets'
@@ -235,16 +236,7 @@ class AlpacaDataClient:
         symbols = _symbols(symbols)
         result = {}
         self.snapshot_rejections = {}
-        if (len(symbols)+99)//100 > self.max_pages:
-            raise ProviderError('pagination_budget_exceeded')
-        for offset in range(0,len(symbols),100):
-            batch = symbols[offset:offset+100]
-            response = self._get(DATA,'/v2/stocks/snapshots',{'symbols':','.join(batch),'feed':'iex','currency':'USD'})
-            if not isinstance(response,dict) or not set(response).issubset(batch):
-                raise ProviderError('invalid_snapshots')
-            if any(not isinstance(value,dict) for value in response.values()):
-                raise ProviderError('invalid_snapshots')
-            received = utc_time(self._clock())
+        for batch, response, received in self._snapshot_batches(symbols):
             for symbol in batch:
                 if symbol not in response:
                     self.snapshot_rejections[symbol] = 'missing_snapshot'
@@ -254,6 +246,34 @@ class AlpacaDataClient:
                 except DataQualityError:
                     self.snapshot_rejections[symbol] = 'invalid_snapshot'
         return result
+
+    def quotes(self, symbols):
+        """Return fresh IEX quotes for risk views that do not use last trades."""
+        symbols = _symbols(symbols)
+        result = {}
+        for batch, response, received in self._snapshot_batches(symbols):
+            for symbol in batch:
+                try:
+                    row = response[symbol]['latestQuote']
+                    quote = Quote(symbol, finite_number(row['bp'], positive=True),
+                                  finite_number(row['ap'], positive=True), row['t'], received)
+                    if 0 <= (received - quote.as_of).total_seconds() <= 30:
+                        result[symbol] = quote
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+        return result
+
+    def _snapshot_batches(self, symbols):
+        if (len(symbols)+99)//100 > self.max_pages:
+            raise ProviderError('pagination_budget_exceeded')
+        for offset in range(0,len(symbols),100):
+            batch = symbols[offset:offset+100]
+            response = self._get(DATA,'/v2/stocks/snapshots',{'symbols':','.join(batch),'feed':'iex','currency':'USD'})
+            if not isinstance(response,dict) or not set(response).issubset(batch):
+                raise ProviderError('invalid_snapshots')
+            if any(not isinstance(value,dict) for value in response.values()):
+                raise ProviderError('invalid_snapshots')
+            yield batch, response, utc_time(self._clock())
 
     def bars(self, symbols, *, start, end):
         symbols = _symbols(symbols)

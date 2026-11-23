@@ -23,7 +23,7 @@ from .native_close import prepare_close,NativeCloseGateway
 from .native_execution import NativePaperGateway
 from .native_recovery import NativeEntryRecovery
 from .native_risk_view import prepare_native_risk_view
-from .orders import OrderLedger,_hash,_json,_base,_ts
+from .orders import ACTIVE,OrderLedger,_hash,_json,_base,_ts
 from .replay_bridge import regular_bytes,strict_json
 from .risk import Quote,RiskLimits,RiskState,OrderIntent,_identity
 from .runner import _exclusive
@@ -82,7 +82,8 @@ def retire_unsent_entry(ledger,identity,*,now):
 
 class PilotCoordinator:
     def __init__(self,*,broker,ledger,book,baselines,controls,decisions,repair_decisions,
-                 reconciler,policy,authorization,continuity,sources,calendar,limits,snapshots,clock=None):
+                 reconciler,policy,authorization,continuity,sources,calendar,limits,snapshots,
+                 quote_reader=None,clock=None):
         for value,exact in ((broker,PaperBroker),(ledger,OrderLedger),(book,AccountBook),
                 (controls,ControlJournal),(decisions,DecisionJournal),(authorization,PilotAuthorization)):
             if type(value) is not exact:raise PilotError('exact_pilot_dependencies_required')
@@ -90,7 +91,8 @@ class PilotCoordinator:
         self.controls,self.decisions,self.repair_decisions=controls,decisions,repair_decisions
         self.reconciler,self.policy,self.authorization=reconciler,policy,authorization
         self.continuity,self.sources,self.calendar,self.limits=continuity,sources,calendar,limits
-        self.snapshots=snapshots;self.clock=clock or (lambda:datetime.now(timezone.utc))
+        self.snapshots=snapshots;self.quote_reader=quote_reader
+        self.clock=clock or (lambda:datetime.now(timezone.utc))
         self.lock_path=ledger.path.with_name('execution-global')
         self.result=None
         self.account_received_at = None
@@ -143,6 +145,21 @@ class PilotCoordinator:
         if set(raw)!=set(symbols):raise PilotError('required_quotes_unavailable')
         return raw,tuple(Quote(s,str(v.bid),str(v.ask),v.quote_at,v.received_at) for s,v in sorted(raw.items()))
 
+    def _position_quote_symbols(self):
+        held = {p.symbol for p in self.book.snapshot().account.positions}
+        pending_buys = {row['intent']['symbol'] for row in self.ledger.all_orders()
+                        if row['state'] in ACTIVE and row['intent']['side'] == 'buy'}
+        return held | pending_buys
+
+    def _closing_quotes(self, symbols):
+        if self.quote_reader is None:
+            return self._quotes(symbols)[1]
+        quotes = self.quote_reader(sorted(set(symbols))) if symbols else {}
+        if (set(quotes) != set(symbols)
+                or any(type(quote) is not Quote or quote.symbol != symbol for symbol, quote in quotes.items())):
+            raise PilotError('required_quotes_unavailable')
+        return tuple(quotes[symbol] for symbol in sorted(quotes))
+
     def _view(self,cycle,quotes,symbol,control):
         return prepare_native_risk_view(book=self.book,ledger=self.ledger,baselines=self.baselines,
             cycle=cycle,quotes=quotes,symbol=symbol,operator_state=RiskState(
@@ -178,8 +195,7 @@ class PilotCoordinator:
                 controls=self.controls,decisions=self.decisions,repair_decisions=self.repair_decisions,
                 policy=self.policy,limits=self.limits,calendar=self.calendar)
             def quotes():
-                symbols={p.symbol for p in self.book.snapshot().account.positions}
-                return self._quotes(symbols)[1]
+                return self._closing_quotes(self._position_quote_symbols())
             result=helper.advance(pending[0],target_repair_id=pending[1],baselines=self.baselines,quotes=quotes)
             return self._report('close_recovery',reasons=(result.status,))
         except Exception:return self._report('cycle_unavailable')
@@ -235,31 +251,46 @@ class PilotCoordinator:
         except Exception:return self._report('trial_complete',cycle=cycle)
         try:source=self.sources.bridge.latest_review(self.sources.model_archive,source_archive=self.sources.quant_archive)
         except Exception:return self._report('waiting_for_model',cycle=cycle)
-        q=source.read()['quant']['record'];symbol=q['symbol'];action=source.read()['model']['record']['receipt']['action']
-        symbols={p.symbol for p in self.book.snapshot().account.positions}|{symbol}
-        symbols|={r['intent']['symbol'] for r in self.ledger.all_orders() if r['state'] in ('reserved','open','partially_filled','submission_unknown')}
-        try:
-            raw,quotes=self._quotes(symbols);view=self._view(cycle,quotes,symbol,control)
-        except Exception:return self._report('inputs_unavailable',symbol=symbol,cycle=cycle)
+        proof=source.read()
+        q=proof['quant']['record'];symbol=q['symbol'];model=proof['model']['record']
+        now=self.now().timestamp()
+        if (model['historical'] is not False or model['input_current_at_review'] is not True
+                or not q['generated_at'] <= model['generated_at'] <= now
+                or not 0 <= now - q['bar_ends_at'] <= 1020):
+            return self._report('waiting_for_model',reasons=('model_input_stale',),cycle=cycle)
         if strategy_digest(source)!=self.policy.policy.strategy_sha256:
             return self._report('strategy_changed',symbol=symbol,cycle=cycle)
-        groups=project_groups(self.ledger.all_orders())
+        action=model['receipt']['action']
+        records=self.ledger.all_orders()
+        groups=project_groups(records)
         owned=[g for g in groups.values() if g.symbol==symbol and g.remaining_quantity>0 and g.parent_terminal]
+        closing=bool(owned) and action=='sell' and q['exit_candidate']
+        if not closing and (action!='buy' or not q['entry_candidate']):
+            return self._report('observing_signal',symbol=symbol,action='hold' if owned else 'wait',cycle=cycle)
+        symbols={p.symbol for p in self.book.snapshot().account.positions}|{symbol}
+        symbols|={r['intent']['symbol'] for r in records if r['state'] in ACTIVE}
+        try:
+            if closing:
+                quotes=self._closing_quotes(symbols)
+            else:
+                raw,quotes=self._quotes(symbols)
+            view=self._view(cycle,quotes,symbol,control)
+        except Exception:return self._report('inputs_unavailable',symbol=symbol,cycle=cycle)
         # Quantitative exits and account loss exits use the owned stop-cancel /
         # fresh terminal / cleanup protocol, never a competing sell reservation.
-        if owned and action=='sell' and q['exit_candidate']:
+        if closing:
             plan=prepare_close(ledger=self.ledger,prepared=view,family_id=owned[0].family_id,
                 calendar=self.calendar,now=self.now(),reason='quantitative')
             frame=capture_close_decision(ledger=self.ledger,prepared=plan,source=source,
                 policy=self.policy,controls=control,limits=self.limits,calendar=self.calendar,now=self.now())
             decision=self.decisions.append(frame,sources=self.sources,ledger=self.ledger)
-            if decision.read()['outcome']['action']=='sell':
+            outcome=decision.read()['outcome']
+            if outcome['action']=='sell':
                 NativeCloseGateway(self.broker).request(self.ledger,plan,decision=decision,journal=self.decisions,
                     controls=self.controls,control_snapshot=control,limits=self.limits,calendar=self.calendar,
                     book=self.book,baselines=self.baselines,sources=self.sources)
                 return self._report('close_requested',symbol=symbol,action='sell',cycle=None)
-        if action!='buy' or not q['entry_candidate']:
-            return self._report('observing_signal',symbol=symbol,action='hold' if owned else 'wait',cycle=cycle)
+            return self._report('risk_veto',symbol=symbol,reasons=outcome['vetoes'],cycle=cycle)
         now=self.now();day=now.astimezone(ZoneInfo('America/New_York')).date()
         entries=[r for r in self.ledger.all_orders() if r.get('native_entry') is not None
             and utc_time(r['created_at']).astimezone(ZoneInfo('America/New_York')).date()==day]
@@ -301,7 +332,7 @@ class PilotCoordinator:
         groups=project_groups(self.ledger.all_orders())
         targets=[g for g in groups.values() if g.parent_terminal and g.remaining_quantity>0]
         if not targets:return self._report('account_loss_limit',cycle=cycle)
-        symbols={p.symbol for p in self.book.snapshot().account.positions};_,quotes=self._quotes(symbols)
+        quotes=self._closing_quotes(self._position_quote_symbols())
         target=sorted(targets,key=lambda g:g.symbol)[0]
         view=self._view(cycle,quotes,target.symbol,control)
         plan=prepare_close(ledger=self.ledger,prepared=view,family_id=target.family_id,
@@ -331,7 +362,7 @@ class PilotCoordinator:
             control=self.controls.update(expected_revision=control.revision,pause_entries=True,
                 halt_orders=False,reason='fault_review',now=self.now())
         self.baselines.observe_accounting(book=self.book,ledger=self.ledger,cycle=cycle,calendar=self.calendar,now=self.now())
-        symbols={p.symbol for p in self.book.snapshot().account.positions};_,quotes=self._quotes(symbols)
+        quotes=self._closing_quotes(self._position_quote_symbols())
         family=targets[0].family_id
         plan=prepare_repair(book=self.book,ledger=self.ledger,baselines=self.baselines,cycle=cycle,
             quotes=quotes,family_id=family,operator_state=RiskState(pause_entries=True),

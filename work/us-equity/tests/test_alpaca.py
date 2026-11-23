@@ -140,6 +140,34 @@ class AlpacaReadOnlyTests(unittest.TestCase):
         self.assertEqual((result['AAPL'].feed,result['AAPL'].currency,result['AAPL'].volume_unit),('iex','USD','shares'))
         self.assertEqual(result['AAPL'].received_at,self.now)
 
+    def test_fresh_quotes_are_available_when_last_trade_is_stale(self):
+        snapshot = self.snapshot()
+        snapshot['latestTrade']['t'] = '2026-10-21T14:56:15Z'
+        self.responses = [{'AAPL':snapshot}, {'AAPL':snapshot}]
+        client = self.client()
+        self.assertEqual(client.snapshots(['AAPL']), {})
+        quote = client.quotes(['AAPL'])['AAPL']
+        self.assertEqual((quote.symbol, quote.feed, quote.currency), ('AAPL', 'iex', 'USD'))
+        self.assertEqual((str(quote.bid), str(quote.ask)), ('100.9', '101.1'))
+        self.assertEqual(quote.received_at, self.now)
+        self.assertEqual((self.now - quote.as_of).total_seconds(), 5)
+        self.assertEqual(self.calls[0][0], self.calls[1][0])
+
+    def test_portfolio_quote_reader_rejects_unusable_quotes(self):
+        quote = self.snapshot()['latestQuote']
+        rejected = [
+            {},
+            {'latestQuote': {**quote, 't':'2026-10-21T14:59:29Z'}},
+            {'latestQuote': {**quote, 't':'2026-10-21T15:00:01Z'}},
+            {'latestQuote': {**quote, 'ap':99}},
+            {'latestQuote': {**quote, 'bp':0}},
+        ]
+        client = self.client()
+        for snapshot in rejected:
+            with self.subTest(snapshot=snapshot):
+                self.responses.append({'AAPL':snapshot})
+                self.assertEqual(client.quotes(['AAPL', 'MSFT']), {})
+
     def test_bad_snapshots_are_quarantined_not_scannable(self):
         import copy
         for field,value in (('p',float('inf')),('p',True),('p',-1),('t','2099-01-01T00:00:00Z'),('t','2026-10-20T10:00:00Z')):
