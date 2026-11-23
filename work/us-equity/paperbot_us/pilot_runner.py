@@ -85,16 +85,20 @@ def initialize(value):
         registry_sha256=hashlib.sha256((state/'registry.json').read_bytes()).hexdigest())
 
 
-def _next_check_delay(status, *, calendar, started_at, finished_at, cycle_seconds, account_seconds=None):
+def _next_check_delay(status, *, calendar, started_at, finished_at, cycle_seconds, account_seconds=None,
+                      reasons=()):
     session = calendar.at(finished_at)
     if status in ('entry_submitted','close_requested','close_recovery','protection_repair_dispatched'):
         return 5
+    # A temporarily missing receipt should be rechecked soon. Each retry still
+    # goes through normal reconciliation and the same order admission gates.
+    retry_delay = 30 if status == 'reconciliation_pending' and 'reconciliation_unavailable' in reasons else None
     if session is None:
         next_open = min((item.opens for item in calendar.sessions.values() if item.opens > finished_at),
                         default=None)
         if next_open is None:
-            return 900
-        return min(900, max(5, (next_open - finished_at).total_seconds()))
+            return retry_delay or 900
+        return min(retry_delay or 900, max(5, (next_open - finished_at).total_seconds()))
     if started_at < session.opens:
         # An account observation that began before the bell may still have
         # treated the existing broker stop as outside the regular session.
@@ -106,7 +110,7 @@ def _next_check_delay(status, *, calendar, started_at, finished_at, cycle_second
     # receipt, such as evaluating quotes, does not belong in this estimate.
     if account_seconds is None or not 0 <= account_seconds <= cycle_seconds:
         account_seconds = cycle_seconds
-    return min(180,max(5,remaining_to_close-15-account_seconds))
+    return min(retry_delay or 180,max(5,remaining_to_close-15-account_seconds))
 
 
 def once(value):
@@ -129,7 +133,8 @@ def once(value):
     receipt_at = coordinator.account_received_at
     account_seconds = None if receipt_at is None else (receipt_at - started_at).total_seconds()
     delay=_next_check_delay(result['status'],calendar=d['calendar'],started_at=started_at,finished_at=now,
-                            cycle_seconds=time.monotonic()-started,account_seconds=account_seconds)
+                            cycle_seconds=time.monotonic()-started,account_seconds=account_seconds,
+                            reasons=result['reasons'])
     return dict(status=result['status'],mode='paper',next_check_seconds=delay)
 
 

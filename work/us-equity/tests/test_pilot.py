@@ -25,13 +25,13 @@ class PilotScheduleTests(unittest.TestCase):
         self.open = datetime(2026, 11, 23, 14, 30, tzinfo=timezone.utc)
         self.close = datetime(2026, 11, 23, 21, tzinfo=timezone.utc)
 
-    def delay(self, status, finished_at, cycle_seconds, account_seconds=None):
+    def delay(self, status, finished_at, cycle_seconds, account_seconds=None, reasons=()):
         from paperbot_us.pilot_runner import _next_check_delay
 
         return _next_check_delay(status, calendar=self.calendar,
                                  started_at=finished_at-timedelta(seconds=cycle_seconds),
                                  finished_at=finished_at, cycle_seconds=cycle_seconds,
-                                 account_seconds=account_seconds)
+                                 account_seconds=account_seconds, reasons=reasons)
 
     def test_out_of_session_check_wakes_at_the_calendar_open(self):
         status = 'reconciliation_pending'
@@ -44,6 +44,16 @@ class PilotScheduleTests(unittest.TestCase):
     def test_observation_started_before_open_gets_an_immediate_followup(self):
         self.assertEqual(self.delay('reconciliation_pending', self.open+timedelta(seconds=3), 8), 5)
         self.assertEqual(self.delay('observing_signal', self.open+timedelta(seconds=18), 8), 180)
+
+    def test_unavailable_account_snapshot_retries_without_skipping_the_open(self):
+        status = 'reconciliation_pending'
+        unavailable = ('reconciliation_unavailable',)
+        premarket = self.open-timedelta(minutes=9)
+        self.assertEqual(self.delay(status, premarket, 25, reasons=unavailable), 30)
+        self.assertEqual(self.delay(status, self.open-timedelta(seconds=19), 25, reasons=unavailable), 19)
+        self.assertEqual(self.delay(status, self.open+timedelta(minutes=14), 25, reasons=unavailable), 30)
+        self.assertEqual(self.delay(status, self.close-timedelta(seconds=10), 25, reasons=unavailable), 15)
+        self.assertEqual(self.delay(status, premarket, 25, reasons=('native_protection_out_of_session_exposure',)), 540)
 
     def test_next_close_check_targets_the_account_receipt_time(self):
         # Quote and decision work continued 26 seconds after the account read.
