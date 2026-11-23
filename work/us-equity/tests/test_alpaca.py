@@ -9,6 +9,7 @@ import urllib.error
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, parse_qs
 from unittest.mock import patch
+from paperbot_us.exit_quotes import read_exit_quotes
 
 
 class AlpacaReadOnlyTests(unittest.TestCase):
@@ -146,7 +147,7 @@ class AlpacaReadOnlyTests(unittest.TestCase):
         self.responses = [{'AAPL':snapshot}, {'AAPL':snapshot}]
         client = self.client()
         self.assertEqual(client.snapshots(['AAPL']), {})
-        quote = client.quotes(['AAPL'])['AAPL']
+        quote = read_exit_quotes(client, ['AAPL'])['AAPL']
         self.assertEqual((quote.symbol, quote.feed, quote.currency), ('AAPL', 'iex', 'USD'))
         self.assertEqual((str(quote.bid), str(quote.ask)), ('100.9', '101.1'))
         self.assertEqual(quote.received_at, self.now)
@@ -166,7 +167,7 @@ class AlpacaReadOnlyTests(unittest.TestCase):
         for snapshot in rejected:
             with self.subTest(snapshot=snapshot):
                 self.responses.append({'AAPL':snapshot})
-                self.assertEqual(client.quotes(['AAPL', 'MSFT']), {})
+                self.assertEqual(read_exit_quotes(client, ['AAPL', 'MSFT']), {})
 
     def test_bad_snapshots_are_quarantined_not_scannable(self):
         import copy

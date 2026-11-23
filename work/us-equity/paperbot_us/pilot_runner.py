@@ -20,6 +20,7 @@ from .controls import ControlJournal
 from .decision_journal import DecisionJournal,ReplaySources
 from .execution_gates import ExecutionStateGate
 from .execution_policy import PolicyFile
+from .exit_quotes import read_exit_quotes
 from .monitor import _publish
 from .native_reconciler import NativePaperReconciler
 from .orders import OrderLedger,_json
@@ -128,7 +129,7 @@ def once(value):
     coordinator=PilotCoordinator(**{k:d[k] for k in ('broker','ledger','book','baselines','controls',
         'decisions','reconciler','policy','calendar','sources')},repair_decisions=d['repairs'],
         authorization=d['approval'],continuity=continuity,limits=RiskLimits(),snapshots=d['data'].snapshots,
-        quote_reader=d['data'].quotes)
+        quote_reader=lambda symbols:read_exit_quotes(d['data'],symbols))
     result=coordinator.tick();_publish(value['publish'],result)
     now=datetime.now(timezone.utc)
     receipt_at = coordinator.account_received_at
