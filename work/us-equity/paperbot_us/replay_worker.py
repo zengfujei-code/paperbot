@@ -75,7 +75,8 @@ def record_shape(row,kind):
         exact(row['features'],FEATURE)
         for key in FEATURE-{'interval_seconds','volatility_annualized','formula_version'}: number(row['features'][key])
         if (type(row['features']['interval_seconds']) is not int or row['features']['interval_seconds']!=900
-                or row['features']['volatility_annualized'] is not False or row['features']['formula_version']!='simple-window-v1'):
+                or row['features']['volatility_annualized'] is not False
+                or row['features']['formula_version'] not in ('simple-window-v1','regular-session-window-v1')):
             raise ValueError('feature metadata')
         exact(row['policy'],POLICY);exact(row['policy']['spec'],{'fast','slow','rsi','momentum','volatility','volume'})
         for value in row['policy']['spec'].values():

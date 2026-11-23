@@ -62,6 +62,22 @@ class ReplayBridgeTests(unittest.TestCase):
         value['model']['record']['receipt']['action']='buy'
         self.assertEqual(evidence.read()['model']['record']['receipt']['action'],'hold')
 
+    def test_first_opening_bar_replays_with_prior_session_model_evidence(self):
+        fixture = self.f.fixture
+        fixture.prepare_prior_session_bars()
+        quant = self.root/'opening-quant.sqlite'
+        model = self.root/'opening-model.sqlite'
+        analyzed = fixture.m.analyze_once(client=fixture.client,scan_archive=fixture.scan.path,
+            archive=quant,publish=self.root/'opening-quant.json',clock=lambda:fixture.now,prior_sessions=True)
+        self.assertEqual(analyzed['decisions'][0]['reason'],'rules_evaluated')
+        reviewed = self.f.m.assistance_once(client=self.f.client,source_archive=quant,archive=model,
+            publish=self.root/'opening-model.json',clock=lambda:fixture.now)
+        self.assertEqual(reviewed['status'],'reviewed')
+        proof = self.bridge.latest_review(model,source_archive=quant).read()
+        self.assertEqual(proof['quant']['record']['features']['formula_version'],'regular-session-window-v1')
+        self.assertEqual(proof['model']['record']['source_sha256'],proof['quant']['digest'])
+        self.assertIs(proof['summary']['signal_usable'],False)
+
     def test_replay_does_not_change_archives_source_or_create_bytecode(self):
         paths=[self.root/'model.sqlite',self.root/'decisions.sqlite',
                *sorted((self.release/'paperbot_us').glob('*.py'))]

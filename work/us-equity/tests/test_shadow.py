@@ -70,6 +70,45 @@ class ShadowTests(unittest.TestCase):
         result = self.run_once()
         self.assertEqual({row['symbol'] for row in result['decisions']}, {'MSFT','SPY'})
 
+    def prepare_prior_session_bars(self):
+        prior = Session.from_alpaca(dict(date='2026-10-22',open='09:30',close='16:00'))
+        current = self.calendar.sessions[self.now.date()]
+        self.calendar = Calendar([prior,current],start='2026-10-22',end='2026-10-23')
+        self.now = current.opens + timedelta(minutes=16)
+        self.scan = ScanArchive(self.root/'morning-scans.sqlite')
+        self.append_scan(('AAPL',))
+        bars = [Bar('AAPL',prior.closes-timedelta(minutes=15*i),self.now,100,100,100,100,100)
+                for i in range(20,0,-1)]
+        premarket = Bar('AAPL',current.opens-timedelta(minutes=15),self.now,200,200,200,200,100)
+        first = Bar('AAPL',current.opens,self.now,50,51,50,51,200)
+
+        def fetch(symbols, *, start, end):
+            self.assertEqual(symbols,['AAPL'])
+            self.assertEqual(end,self.now)
+            return {'AAPL':[bar for bar in bars+[premarket,first] if bar.starts>=start]}
+
+        self.client.bars = fetch
+
+    def test_prior_session_warmup_replays_first_current_bar_and_excludes_extended_hours(self):
+        from paperbot_us.llm import request_for, validate_request
+
+        self.prepare_prior_session_bars()
+        self.assertEqual(self.run_once()['decisions'][0]['reason'],'insufficient_bars')
+        path = self.root/'warmed.sqlite'
+        result = self.m.analyze_once(client=self.client,scan_archive=self.scan.path,archive=path,
+                                    publish=self.root/'warmed.json',clock=lambda:self.now,prior_sessions=True)
+        self.assertFalse(result['execution_enabled'])
+        self.assertEqual(result['decisions'][0]['reason'],'rules_evaluated')
+        with closing(sqlite3.connect(path)) as db:
+            row = json.loads(db.execute('SELECT payload FROM observations ORDER BY seq DESC LIMIT 1').fetchone()[0])
+        self.assertEqual(len(row['input_bars']),21)
+        self.assertTrue(all(value['open']!=200 for value in row['input_bars']))
+        self.assertEqual(self.m.replay_decision(row)['features'],row['features'])
+        request = request_for(row,historical=False)
+        validate_request(request)
+        self.assertEqual(json.loads(request['messages'][1]['content'])['features']['formula_version'],
+                         'regular-session-window-v1')
+
     def test_real_indicators_are_journalled_and_never_misrepresented_as_model_or_orders(self):
         result=self.run_once();self.assertEqual(result['status'],'analyzing')
         self.assertFalse(result['execution_enabled']);self.assertEqual(result['model_status'],'not_configured')

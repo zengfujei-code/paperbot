@@ -1,5 +1,6 @@
 import math
 import unittest
+from dataclasses import replace
 from datetime import datetime,timedelta,timezone
 from paperbot_us.data import Bar,Calendar,Session,DataQualityError
 
@@ -53,6 +54,46 @@ class QuantTests(unittest.TestCase):
             self.live(bars,calendar=calendar,as_of=bars[-1].ends-timedelta(seconds=1),spec=self.Spec())
         with self.assertRaises(DataQualityError):
             self.live(bars[:10]+bars[11:],calendar=calendar,as_of=bars[-1].ends,spec=self.Spec())
+
+    def opening_window(self):
+        sessions = [Session.from_alpaca(dict(date=day,open='09:30',close=close)) for day,close in (
+            ('2026-11-25','16:00'),('2026-11-27','13:00'),('2026-11-30','16:00'))]
+        calendar = Calendar(sessions,start='2026-11-25',end='2026-11-30')
+        now = sessions[-1].opens + timedelta(minutes=16)
+        history = []
+        for session in sessions[:-1]:
+            start = session.opens
+            while start < session.closes:
+                history.append(Bar('AAPL',start,now,100,100,100,100,100))
+                start += timedelta(minutes=15)
+        first = Bar('AAPL',sessions[-1].opens,now,50,51,50,51,200)
+        return calendar, now, history[-20:] + [first], history
+
+    def test_regular_session_warmup_handles_early_close_weekend_and_opening_price_gap(self):
+        calendar, now, bars, _ = self.opening_window()
+        result = self.live(bars,calendar=calendar,as_of=now,spec=self.Spec(),prior_sessions=True)
+        self.assertEqual(result.formula_version,'regular-session-window-v1')
+        self.assertEqual(result.last_price_usd,51)
+        self.assertAlmostEqual(result.sma_fast_usd,50.2)
+        self.assertAlmostEqual(result.sma_slow_usd,50.05)
+        self.assertAlmostEqual(result.momentum_fraction,.02)
+        self.assertAlmostEqual(result.volatility_15m_fraction,.02*math.sqrt(19)/20)
+        self.assertAlmostEqual(result.volume_ratio,1.02)
+        with self.assertRaises(DataQualityError):
+            self.live(bars,calendar=calendar,as_of=now,spec=self.Spec())
+
+    def test_regular_session_warmup_rejects_missing_mixed_late_and_past_only_bars(self):
+        calendar, now, bars, history = self.opening_window()
+        before_holiday = [bar for bar in history if bar.starts.day==25]
+        late = replace(bars[-1],received_at=now+timedelta(seconds=1))
+        checks = (history[-21:-20] + bars[:8] + bars[9:],
+                  before_holiday[-20:] + bars[-1:],
+                  bars[:-1] + [late],
+                  bars[:-1] + [replace(bars[-1],feed='sip')],
+                  history[-21:])
+        for window in checks:
+            with self.subTest(window=window[-1]), self.assertRaises(DataQualityError):
+                self.live(window,calendar=calendar,as_of=now,spec=self.Spec(),prior_sessions=True)
 
 
 if __name__=='__main__': unittest.main()

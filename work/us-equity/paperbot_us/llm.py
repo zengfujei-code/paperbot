@@ -7,6 +7,7 @@ import re
 import time
 
 from .alpaca import decode_json
+from .quant import PRIOR_SESSION_FORMULA,SAME_DAY_FORMULA
 
 MODEL='deepseek-flash'
 PROMPT_VERSION='us-quant-assistant-v1'
@@ -39,6 +40,7 @@ def safe_reason(value,key=None):
 def request_for(decision,*,historical):
     try:
         symbol=decision['symbol'];ends=decision['bar_ends_at'];features=decision['features']
+        formula=features['formula_version']
         if (type(historical) is not bool or not isinstance(symbol,str)
                 or not re.fullmatch(r'[A-Z][A-Z0-9.\-/]{0,19}',symbol)
                 or type(ends) not in (int,float) or not math.isfinite(ends) or ends<=0
@@ -49,9 +51,9 @@ def request_for(decision,*,historical):
                 or any(values[n]<=0 for n in FEATURES[:3]) or not 0<=values['rsi_sma']<=100
                 or values['momentum_fraction']<=-1 or values['volatility_15m_fraction']<0 or values['volume_ratio']<0
                 or features['interval_seconds']!=900 or features['volatility_annualized'] is not False
-                or features['formula_version']!='simple-window-v1'): raise ValueError()
+                or formula not in (SAME_DAY_FORMULA,PRIOR_SESSION_FORMULA)): raise ValueError()
         data=dict(symbol=symbol,bar_ends_at=ends,features=dict(**values,interval_seconds=900,
-            volatility_annualized=False,formula_version='simple-window-v1'),
+            volatility_annualized=False,formula_version=formula),
             entry_candidate=decision['entry_candidate'],exit_candidate=decision['exit_candidate'],
             context='historical_review' if historical else 'closed_bar_review')
         body=dict(model=MODEL,messages=[dict(role='system',content=SYSTEM),dict(role='user',content=_json(data))],

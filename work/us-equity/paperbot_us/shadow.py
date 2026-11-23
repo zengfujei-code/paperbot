@@ -2,7 +2,7 @@
 import argparse
 from contextlib import closing
 from dataclasses import asdict
-from datetime import date,datetime,timezone
+from datetime import date,datetime,timedelta,timezone
 import hashlib
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ from .audit import ScanArchive,replay
 from .backtest import ReferencePolicy,policy_record
 from .data import Bar,Calendar,Session,utc_time
 from .monitor import ObservationArchive,_publish
-from .quant import live_indicators
+from .quant import PRIOR_SESSION_FORMULA,live_indicators
 from .runner import _exclusive
 
 
@@ -74,7 +74,8 @@ def replay_decision(record):
     if bars[-1].symbol!=record['symbol'] or bars[-1].ends.timestamp()!=record['bar_ends_at']:
         raise ValueError('shadow input identity mismatch')
     features=live_indicators(bars,calendar=calendar,
-        as_of=datetime.fromtimestamp(record['generated_at'],timezone.utc),spec=policy.spec)
+        as_of=datetime.fromtimestamp(record['generated_at'],timezone.utc),spec=policy.spec,
+        prior_sessions=record['features']['formula_version']==PRIOR_SESSION_FORMULA)
     expected=dict(features=asdict(features),entry_candidate=policy.action(features,False)=='buy',
         exit_candidate=policy.action(features,True)=='sell',final_action='hold',
         vetoes=['strategy_not_accepted','execution_not_enabled','model_not_configured'])
@@ -109,23 +110,26 @@ def recent_scan_selection(scan_archive, now):
     return {row['symbol']: run_id for row, run_id in candidates[:MAX_ANALYSIS_SYMBOLS]}
 
 
-def analyze_once(*,client,scan_archive,archive,publish,clock=None):
+def analyze_once(*,client,scan_archive,archive,publish,clock=None,prior_sessions=False):
     clock=clock or (lambda:datetime.now(timezone.utc));now=utc_time(clock())
     result=dict(schema=1,mode='paper',phase='shadow',execution_enabled=False,model_status='not_configured',
         generated_at=now.timestamp(),analysis_started_at=None,status='unavailable',decisions=[],audit_sha256=None)
     journal=ObservationArchive(archive)
     try:
+        if type(prior_sessions) is not bool:
+            raise ValueError('explicit session history mode required')
         with _exclusive(Path(archive)):
             if journal.path.exists(): journal.verify()
-            code=_version();policy=ReferencePolicy();day=now.astimezone(ZoneInfo('America/New_York')).date().isoformat()
-            calendar=client.calendar(day,day);now=utc_time(clock());session=calendar.at(now)
+            code=_version();policy=ReferencePolicy();day=now.astimezone(ZoneInfo('America/New_York')).date()
+            first_day=day-timedelta(days=10) if prior_sessions else day
+            calendar=client.calendar(first_day.isoformat(),day.isoformat());now=utc_time(clock());session=calendar.at(now)
             selection=recent_scan_selection(scan_archive,now) if session is not None else {}
             bucket=int(now.timestamp()//900)
-            heartbeat_id=_identity('cycle',code,day,bucket,'open' if session else 'closed')
+            heartbeat_id=_identity('cycle',code,day.isoformat(),bucket,'open' if session else 'closed',prior_sessions)
             pulse=_find(journal,heartbeat_id)
             if pulse is None:
                 pulse=journal.append(dict(generated_at=now.timestamp(),identity=heartbeat_id,kind='cycle',code_sha256=code,
-                    session_day=day,status='market_closed' if session is None else 'analyzing'))
+                    session_day=day.isoformat(),status='market_closed' if session is None else 'analyzing'))
             result.update(analysis_started_at=pulse['observing_started_at'],audit_sha256=pulse['audit_sha256'])
             if session is None:
                 result.update(generated_at=utc_time(clock()).timestamp(),status='market_closed')
@@ -133,14 +137,18 @@ def analyze_once(*,client,scan_archive,archive,publish,clock=None):
                 expected=session.opens.timestamp()+int((now-session.opens).total_seconds()//900)*900
                 pending=[];completed={}
                 for symbol in selection:
-                    base_identity=_identity('decision',code,policy_record(policy),symbol,expected)
+                    base_identity=_identity('decision',code,policy_record(policy),symbol,expected,prior_sessions)
                     previous=_last_decision(journal,base_identity)
                     if previous is None or (previous['reason']!='rules_evaluated' and now.timestamp()-previous['generated_at']>=60):
                         pending.append((symbol,base_identity,_identity('attempt',base_identity,int(now.timestamp()//60))))
                     else: completed[symbol]=previous
                 fetched={}
-                if pending:
-                    try: fetched=client.bars([s for s,_,_ in pending],start=session.opens,end=now)
+                if pending and (not prior_sessions or expected>session.opens.timestamp()):
+                    start=session.opens
+                    if prior_sessions:
+                        prior=sorted(s.opens for s in calendar.sessions.values() if s.opens<start)[-2:]
+                        if prior: start=prior[0]
+                    try: fetched=client.bars([s for s,_,_ in pending],start=start,end=now)
                     except Exception: pass
                 for symbol,base_identity,identity in pending:
                     decision=dict(generated_at=utc_time(clock()).timestamp(),identity=identity,bar_identity=base_identity,kind='decision',
@@ -151,6 +159,8 @@ def analyze_once(*,client,scan_archive,archive,publish,clock=None):
                         final_action='hold',reason='input_unavailable',
                         vetoes=['strategy_not_accepted','execution_not_enabled','model_not_configured'],input_bars=[])
                     bars=fetched.get(symbol,[])
+                    if prior_sessions:
+                        bars=[bar for bar in bars if calendar.at(bar.starts) is not None]
                     if bars:
                         decision['input_bars']=json.loads(_json([asdict(b) for b in bars[-policy.spec.required_bars:]]))
                         decision['reason']='insufficient_bars'
@@ -159,7 +169,8 @@ def analyze_once(*,client,scan_archive,archive,publish,clock=None):
                                 window=bars[-policy.spec.required_bars:];at=utc_time(clock())
                                 if window[-1].symbol!=symbol or window[-1].ends.timestamp()!=expected:
                                     raise ValueError('wrong or delayed final bar')
-                                features=live_indicators(window,calendar=calendar,as_of=at,spec=policy.spec)
+                                features=live_indicators(window,calendar=calendar,as_of=at,spec=policy.spec,
+                                                         prior_sessions=prior_sessions)
                                 decision.update(generated_at=at.timestamp(),features=asdict(features),entry_candidate=policy.action(features,False)=='buy',
                                     exit_candidate=policy.action(features,True)=='sell',reason='rules_evaluated',
                                     input_bars=json.loads(_json([asdict(b) for b in window])))
@@ -178,10 +189,11 @@ def analyze_once(*,client,scan_archive,archive,publish,clock=None):
 def main():
     parser=argparse.ArgumentParser(description='GET-only continuous quantitative shadow analysis')
     for name in ('archive','scan-archive','publish'): parser.add_argument('--'+name,required=True)
+    parser.add_argument('--prior-sessions',action='store_true',help='use prior regular-session bars for warm-up')
     args=parser.parse_args()
     try:
         result=analyze_once(client=AlpacaDataClient.from_environment(),scan_archive=args.scan_archive,
-            archive=args.archive,publish=args.publish)
+            archive=args.archive,publish=args.publish,prior_sessions=args.prior_sessions)
         print(json.dumps(dict(status=result['status'],phase='shadow',orders_submitted=0)),flush=True)
         return int(result['status']=='unavailable')
     except Exception:
