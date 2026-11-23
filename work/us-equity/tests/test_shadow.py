@@ -42,6 +42,34 @@ class ShadowTests(unittest.TestCase):
         return self.m.analyze_once(client=self.client,scan_archive=self.scan.path,
             archive=self.root/'decisions.sqlite',publish=self.root/'analysis.json',clock=lambda:self.now)
 
+    def append_scan(self, symbols, *, quote=True):
+        universe = UniverseSnapshot(tuple(Asset(s,s,'NASDAQ',True) for s in symbols),self.now,0)
+        snapshots = {s:Snapshot(s,100,self.now,99.99,100.01,10,10,self.now,100000,
+                                self.now.date(),self.now) for s in symbols} if quote else {}
+        record = make_scan_record(universe=universe,snapshots=snapshots,calendar=self.calendar,
+                                  as_of=self.now,policy=ScanPolicy())
+        self.scan.append(record,full_universe=universe)
+        return record['run_id']
+
+    def test_recent_batches_are_combined_with_a_limit_and_per_symbol_provenance(self):
+        self.now += timedelta(seconds=25)
+        new_batch = self.append_scan(tuple('T'+letter for letter in 'ABCDEFGHIJKL'))
+        result = self.run_once()
+        symbols = {row['symbol'] for row in result['decisions']}
+        self.assertEqual(len(symbols), 12)
+        self.assertTrue({'AAPL','MSFT','SPY','TA'} <= symbols)
+        with closing(sqlite3.connect(self.root/'decisions.sqlite')) as db:
+            rows = [json.loads(raw) for (raw,) in db.execute('SELECT payload FROM observations')]
+        sources = {row['symbol']:row['scan_run_id'] for row in rows if row['kind']=='decision'}
+        self.assertEqual(sources['TA'], new_batch)
+        self.assertNotEqual(sources['AAPL'], new_batch)
+
+    def test_a_newer_rejected_symbol_does_not_reenter_from_an_older_scan(self):
+        self.now += timedelta(seconds=25)
+        self.append_scan(('AAPL',), quote=False)
+        result = self.run_once()
+        self.assertEqual({row['symbol'] for row in result['decisions']}, {'MSFT','SPY'})
+
     def test_real_indicators_are_journalled_and_never_misrepresented_as_model_or_orders(self):
         result=self.run_once();self.assertEqual(result['status'],'analyzing')
         self.assertFalse(result['execution_enabled']);self.assertEqual(result['model_status'],'not_configured')

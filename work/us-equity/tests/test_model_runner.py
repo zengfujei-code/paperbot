@@ -1,4 +1,5 @@
 from contextlib import closing
+from dataclasses import replace
 from datetime import timedelta
 import importlib
 import importlib.util
@@ -41,6 +42,26 @@ class ModelRunnerTests(unittest.TestCase):
         self.assertEqual(self.m.replay_review(records[1],source)['reason'],result['decisions'][0]['reason'])
         records[1]['request']['max_tokens']=500
         with self.assertRaises(ValueError): self.m.replay_review(records[1],source)
+
+    def test_buy_candidate_is_reviewed_ahead_of_more_recent_non_actionable_symbols(self):
+        self.fixture.now += timedelta(minutes=15)
+        self.now = self.fixture.now
+        self.fixture.append_scan(('AAPL','MSFT','SPY','TAA','TAB','TAC'))
+        original_bars = self.fixture.bars
+
+        def bars(symbol):
+            rows = original_bars(symbol)
+            if symbol == 'AAPL':
+                return rows
+            return [replace(bar,open=100,high=100,low=100,close=100,volume=100) for bar in rows]
+
+        self.fixture.bars = bars
+        result = self.fixture.run_once()
+        entries = [row['symbol'] for row in result['decisions'] if row['entry_candidate']]
+        self.assertEqual(entries, ['AAPL'])
+        self.assertEqual(self.run_once()['status'], 'reviewed')
+        request = json.loads(self.client.calls[0]['messages'][1]['content'])
+        self.assertEqual(request['symbol'], 'AAPL')
 
     def test_minimum_interval_and_restart_deduplicate_billed_attempts(self):
         first=self.run_once();self.now+=timedelta(seconds=10);second=self.run_once()

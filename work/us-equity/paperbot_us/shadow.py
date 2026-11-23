@@ -19,6 +19,11 @@ from .quant import live_indicators
 from .runner import _exclusive
 
 
+SCAN_LOOKBACK_BATCHES = 6
+SCAN_MAX_AGE_SECONDS = 180
+MAX_ANALYSIS_SYMBOLS = 12
+
+
 def _json(value):
     return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False,
                       default=lambda v:v.isoformat())
@@ -77,6 +82,33 @@ def replay_decision(record):
     return expected
 
 
+def recent_scan_selection(scan_archive, now):
+    """Keep each symbol's newest verified scan result in a bounded sample."""
+    source = ScanArchive(scan_archive)
+    if source.path.is_symlink():
+        raise ValueError('scan link refused')
+    with closing(sqlite3.connect(source.path.as_uri()+'?mode=ro',uri=True,timeout=10)) as db:
+        runs = db.execute('SELECT run_id FROM scans ORDER BY rowid DESC LIMIT ?',
+                          (SCAN_LOOKBACK_BATCHES,)).fetchall()
+    if not runs:
+        raise ValueError('missing scan')
+    seen = set()
+    candidates = []
+    for index, (run_id,) in enumerate(runs):
+        record = source.load(run_id)
+        replay(record)
+        scan = record['result']
+        age = (now - utc_time(scan['as_of'])).total_seconds()
+        if age < 0 or index == 0 and (age > SCAN_MAX_AGE_SECONDS or scan['status'] != 'ok'):
+            raise ValueError('scan unavailable')
+        if age > SCAN_MAX_AGE_SECONDS or scan['status'] != 'ok':
+            continue
+        candidates.extend((row, run_id) for row in scan['candidates'] if row['symbol'] not in seen)
+        seen.update(asset['symbol'] for asset in record['inputs']['universe']['assets'])
+    candidates.sort(key=lambda pair: (-pair[0]['price_volume_proxy_usd'], pair[0]['symbol']))
+    return {row['symbol']: run_id for row, run_id in candidates[:MAX_ANALYSIS_SYMBOLS]}
+
+
 def analyze_once(*,client,scan_archive,archive,publish,clock=None):
     clock=clock or (lambda:datetime.now(timezone.utc));now=utc_time(clock())
     result=dict(schema=1,mode='paper',phase='shadow',execution_enabled=False,model_status='not_configured',
@@ -87,17 +119,7 @@ def analyze_once(*,client,scan_archive,archive,publish,clock=None):
             if journal.path.exists(): journal.verify()
             code=_version();policy=ReferencePolicy();day=now.astimezone(ZoneInfo('America/New_York')).date().isoformat()
             calendar=client.calendar(day,day);now=utc_time(clock());session=calendar.at(now)
-            selection=[];scan_id=None
-            if session is not None:
-                source=ScanArchive(scan_archive)
-                if source.path.is_symlink(): raise ValueError('scan link refused')
-                with closing(sqlite3.connect(source.path.as_uri()+'?mode=ro',uri=True,timeout=10)) as db:
-                    row=db.execute('SELECT run_id FROM scans ORDER BY rowid DESC LIMIT 1').fetchone()
-                if row is None: raise ValueError('missing scan')
-                record=source.load(row[0]);replay(record);scan_id=record['run_id']
-                if (record['result']['status']!='ok' or not 0<=(now-utc_time(record['result']['as_of'])).total_seconds()<=180):
-                    raise ValueError('scan unavailable')
-                selection=[r['symbol'] for r in record['result']['candidates'][:3]]
+            selection=recent_scan_selection(scan_archive,now) if session is not None else {}
             bucket=int(now.timestamp()//900)
             heartbeat_id=_identity('cycle',code,day,bucket,'open' if session else 'closed')
             pulse=_find(journal,heartbeat_id)
@@ -122,7 +144,7 @@ def analyze_once(*,client,scan_archive,archive,publish,clock=None):
                     except Exception: pass
                 for symbol,base_identity,identity in pending:
                     decision=dict(generated_at=utc_time(clock()).timestamp(),identity=identity,bar_identity=base_identity,kind='decision',
-                        code_sha256=code,scan_run_id=scan_id,policy=policy_record(policy),symbol=symbol,
+                        code_sha256=code,scan_run_id=selection[symbol],policy=policy_record(policy),symbol=symbol,
                         calendar=json.loads(_json(dict(start=calendar.start,end=calendar.end,
                             sessions=[asdict(s) for _,s in sorted(calendar.sessions.items())]))),
                         bar_ends_at=expected,features=None,entry_candidate=False,exit_candidate=False,
@@ -146,7 +168,7 @@ def analyze_once(*,client,scan_archive,archive,publish,clock=None):
                     completed[symbol]=journal.append(decision)
                 result.update(status='analyzing',generated_at=utc_time(clock()).timestamp(),
                     decisions=[_summary(completed[s]) for s in selection])
-                if selection: result['audit_sha256']=completed[selection[-1]]['audit_sha256']
+                if selection: result['audit_sha256']=completed[next(reversed(selection))]['audit_sha256']
     except Exception:
         result.update(status='unavailable',decisions=[],audit_sha256=None,generated_at=utc_time(clock()).timestamp())
     _publish(publish,result)

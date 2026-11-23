@@ -14,7 +14,7 @@ from .data import Calendar,Session,utc_time
 from .llm import DeepSeekClient,PROMPT_VERSION,request_for,validate_receipt
 from .monitor import ObservationArchive,_publish
 from .runner import _exclusive
-from .shadow import replay_decision,_version as quant_version
+from .shadow import MAX_ANALYSIS_SYMBOLS,replay_decision,_version as quant_version
 
 DAILY_LIMIT=60
 HOURLY_LIMIT=20
@@ -124,15 +124,18 @@ def assistance_once(*,client,source_archive,archive,publish,clock=None,historica
                 market_known=True;market_open=pulse['status']=='analyzing'
             for row in rows:
                 if row['reason']!='rules_evaluated' or row['symbol'] in seen: continue
-                replay_decision(row);seen.add(row['symbol'])
                 raw=row['calendar'];sessions=[Session(date.fromisoformat(s['day']),s['opens'],s['closes']) for s in raw['sessions']]
                 # An actual recorded regular-session boundary, not local weekday arithmetic.
                 open_now=any(s.opens<=now<s.closes for s in sessions);market_open=market_open or open_now
                 market_known=market_known or any(s.day==local_day for s in sessions)
                 age=now.timestamp()-row['bar_ends_at']
                 if not 0<=row['generated_at']<=now.timestamp(): raise ValueError('future quant input')
-                if 0<=age<=(86400 if historical else 1020) and (historical or open_now): selection.append(row)
-                if len(selection)==3: break
+                if 0<=age<=(86400 if historical else 1020) and (historical or open_now):
+                    replay_decision(row)
+                    seen.add(row['symbol'])
+                    selection.append(row)
+            selection.sort(key=lambda row: (not row['entry_candidate'], -row['bar_ends_at']))
+            selection = selection[:MAX_ANALYSIS_SYMBOLS]
             day_start=now.replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
             today=sum(r['generated_at']>=day_start for r in attempts.values())
             result['attempts_today']=today
