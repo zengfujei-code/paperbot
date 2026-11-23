@@ -1,15 +1,62 @@
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib,importlib,json,unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 from copy import deepcopy
 from urllib.parse import urlsplit
 from paperbot_us.broker import HttpReply
+from paperbot_us.data import Calendar, Session
 
 import test_native_admission
 from paperbot_us.orders import _json,_hash,_base
 from paperbot_us.risk import RiskLimits
+
+
+class PilotScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.calendar = Calendar(
+            [
+                Session.from_alpaca(dict(date='2026-11-23', open='09:30', close='16:00')),
+                Session.from_alpaca(dict(date='2026-11-27', open='09:30', close='13:00')),
+            ],
+            start='2026-11-23', end='2026-11-27',
+        )
+        self.open = datetime(2026, 11, 23, 14, 30, tzinfo=timezone.utc)
+        self.close = datetime(2026, 11, 23, 21, tzinfo=timezone.utc)
+
+    def delay(self, status, finished_at, cycle_seconds, account_seconds=None):
+        from paperbot_us.pilot_runner import _next_check_delay
+
+        return _next_check_delay(status, calendar=self.calendar,
+                                 started_at=finished_at-timedelta(seconds=cycle_seconds),
+                                 finished_at=finished_at, cycle_seconds=cycle_seconds,
+                                 account_seconds=account_seconds)
+
+    def test_out_of_session_check_wakes_at_the_calendar_open(self):
+        status = 'reconciliation_pending'
+        self.assertEqual(self.delay(status, self.open-timedelta(seconds=51), 8), 51)
+        self.assertEqual(self.delay(status, self.open-timedelta(seconds=2), 8), 5)
+        self.assertEqual(self.delay(status, self.open-timedelta(minutes=32), 8), 900)
+        holiday = datetime(2026, 11, 26, 14, 29, tzinfo=timezone.utc)
+        self.assertEqual(self.delay(status, holiday, 8), 900)
+
+    def test_observation_started_before_open_gets_an_immediate_followup(self):
+        self.assertEqual(self.delay('reconciliation_pending', self.open+timedelta(seconds=3), 8), 5)
+        self.assertEqual(self.delay('observing_signal', self.open+timedelta(seconds=18), 8), 180)
+
+    def test_next_close_check_targets_the_account_receipt_time(self):
+        # Quote and decision work continued 26 seconds after the account read.
+        # Aim for the receipt at close minus 15s, even if the cycle ends later.
+        wait = self.delay('inputs_unavailable', self.close-timedelta(seconds=90), 65, 39)
+        self.assertEqual(wait, 36)
+        self.assertEqual(90-wait-39, 15)
+        self.assertEqual(self.delay('cycle_unavailable', self.close-timedelta(seconds=126), 32), 79)
+        self.assertEqual(self.delay('observing_signal', self.close-timedelta(seconds=250), 90), 145)
+        self.assertEqual(self.delay('observing_signal', self.close-timedelta(seconds=1000), 32), 180)
+        self.assertEqual(self.delay('observing_signal', self.close-timedelta(seconds=10), 32), 15)
+        self.assertEqual(self.delay('market_closed', self.close+timedelta(seconds=30), 32), 900)
+        self.assertEqual(self.delay('entry_submitted', self.close+timedelta(seconds=30), 32), 5)
 
 
 class PilotTests(unittest.TestCase):
@@ -30,22 +77,6 @@ class PilotTests(unittest.TestCase):
         self.digest=hashlib.sha256(self.path.read_bytes()).hexdigest()
         self.policy=replace(self.f.policy,policy=replace(self.f.policy.policy,acceptance_sha256=self.digest))
         self.approval=self.m.PilotAuthorization(self.path,self.digest)
-
-    def test_next_close_check_targets_the_account_receipt_time(self):
-        from paperbot_us.pilot_runner import _next_check_delay
-
-        # Quote and decision work continued 26 seconds after the account read.
-        # Aim for the receipt at close minus 15s, even if the cycle ends later.
-        wait = _next_check_delay('inputs_unavailable',remaining_to_close=90,
-                                 cycle_seconds=65,account_seconds=39)
-        self.assertEqual(wait,36)
-        self.assertEqual(90-wait-39,15)
-        self.assertEqual(_next_check_delay('cycle_unavailable',remaining_to_close=126,cycle_seconds=32),79)
-        self.assertEqual(_next_check_delay('observing_signal',remaining_to_close=250,cycle_seconds=90),145)
-        self.assertEqual(_next_check_delay('observing_signal',remaining_to_close=1000,cycle_seconds=32),180)
-        self.assertEqual(_next_check_delay('observing_signal',remaining_to_close=10,cycle_seconds=32),15)
-        self.assertEqual(_next_check_delay('market_closed',remaining_to_close=None,cycle_seconds=32),900)
-        self.assertEqual(_next_check_delay('entry_submitted',remaining_to_close=None,cycle_seconds=32),5)
 
     def test_explicit_pilot_is_separate_from_formal_strategy_acceptance(self):
         result=self.approval.verify(policy=self.policy,limits=self.f.limits,now=self.now)

@@ -85,11 +85,21 @@ def initialize(value):
         registry_sha256=hashlib.sha256((state/'registry.json').read_bytes()).hexdigest())
 
 
-def _next_check_delay(status, *, remaining_to_close, cycle_seconds, account_seconds=None):
+def _next_check_delay(status, *, calendar, started_at, finished_at, cycle_seconds, account_seconds=None):
+    session = calendar.at(finished_at)
     if status in ('entry_submitted','close_requested','close_recovery','protection_repair_dispatched'):
         return 5
-    if remaining_to_close is None:
-        return 900
+    if session is None:
+        next_open = min((item.opens for item in calendar.sessions.values() if item.opens > finished_at),
+                        default=None)
+        if next_open is None:
+            return 900
+        return min(900, max(5, (next_open - finished_at).total_seconds()))
+    if started_at < session.opens:
+        # An account observation that began before the bell may still have
+        # treated the existing broker stop as outside the regular session.
+        return 5
+    remaining_to_close = (session.closes - finished_at).total_seconds()
     if remaining_to_close<=15:
         return 15
     # The close checkpoint uses the broker receipt time. Work after that
@@ -116,11 +126,9 @@ def once(value):
         authorization=d['approval'],continuity=continuity,limits=RiskLimits(),snapshots=d['data'].snapshots)
     result=coordinator.tick();_publish(value['publish'],result)
     now=datetime.now(timezone.utc)
-    session=d['calendar'].at(now)
-    remaining=(session.closes-now).total_seconds() if session else None
     receipt_at = coordinator.account_received_at
     account_seconds = None if receipt_at is None else (receipt_at - started_at).total_seconds()
-    delay=_next_check_delay(result['status'],remaining_to_close=remaining,
+    delay=_next_check_delay(result['status'],calendar=d['calendar'],started_at=started_at,finished_at=now,
                             cycle_seconds=time.monotonic()-started,account_seconds=account_seconds)
     return dict(status=result['status'],mode='paper',next_check_seconds=delay)
 
