@@ -7,6 +7,7 @@ not an asserted broker/regulatory fee schedule. Every session ends flat or the
 run fails; raw prices never carry an open position into a corporate-action gap.
 """
 from dataclasses import dataclass,field,asdict,fields
+from datetime import date
 from decimal import Decimal
 import hashlib
 import math
@@ -91,8 +92,11 @@ def policy_record(policy):
     return value
 
 
-def backtest(dataset,*,policy,costs,initial_cash_usd=10000):
+def backtest(dataset,*,policy,costs,initial_cash_usd=10000,prior_sessions=False,
+             require_observed_volume=False,evaluation_start=None):
     if type(dataset) is not ResearchDataset or type(policy) is not ReferencePolicy or type(costs) is not CostModel:
+        raise BacktestError('explicit_backtest_contract_required')
+    if type(prior_sessions) is not bool or type(require_observed_volume) is not bool:
         raise BacktestError('explicit_backtest_contract_required')
     initial=_d(finite_number(initial_cash_usd,positive=True))
     cash,quantity,entry=initial,0,None
@@ -100,6 +104,8 @@ def backtest(dataset,*,policy,costs,initial_cash_usd=10000):
     peak,max_drawdown=initial,Decimal(0)
     previous_daily=initial
     calendar=dataset.calendar
+    if evaluation_start is not None and (type(evaluation_start) is not date or evaluation_start not in calendar.sessions):
+        raise BacktestError('evaluation start must be a session in the dataset')
 
     def fill(side,price,shares,at,reason,requested):
         nonlocal cash,quantity,entry
@@ -127,16 +133,28 @@ def backtest(dataset,*,policy,costs,initial_cash_usd=10000):
 
     for index,bar in enumerate(dataset.bars):
         session=calendar.at(bar.starts)
+        if evaluation_start is not None and session.day<evaluation_start:
+            continue
         last=bar.ends==session.closes
+        if require_observed_volume:
+            previous=dataset.bars[index-1] if index else None
+            observed_volume=None
+            if (previous is not None and session.opens<=previous.starts and previous.ends==bar.starts
+                    and (dataset.availability_policy=='vendor_history_assumed_at_close'
+                         or previous.received_at<=bar.starts)):
+                observed_volume=previous.volume
+        else:
+            observed_volume=bar.volume
         features=None
         action,reason='hold','indicators_unavailable'
-        try:
-            features=dataset.indicators_for_open(index,spec=policy.spec)
-            action,reason=policy.action(features,quantity>0),'quantitative_reference_rule'
-        except DataQualityError:
-            pass
+        if observed_volume is not None:
+            try:
+                features=dataset.indicators_for_open(index,spec=policy.spec,prior_sessions=prior_sessions)
+                action,reason=policy.action(features,quantity>0),'quantitative_reference_rule'
+            except DataQualityError:
+                pass
         open_price=_d(bar.open)
-        capacity=int(_d(bar.volume)*_d(policy.max_participation))
+        capacity=int(_d(observed_volume or 0)*_d(policy.max_participation))
         event=None
         if action=='buy' and not last:
             budget=min(cash,(cash+quantity*open_price)*_d(policy.max_position_fraction))
@@ -179,9 +197,19 @@ def backtest(dataset,*,policy,costs,initial_cash_usd=10000):
                 win_rate=sum(t['net_pnl_usd']>0 for t in trades)/len(trades) if trades else None,
                 fills=fills,trades=trades,decisions=decisions,equity_curve=curve,daily_equity=daily,
                 policy=policy_record(policy),costs={f.name:getattr(costs,f.name) for f in fields(CostModel)},cost_assumption='uncalibrated_friction_scenario',
-                execution_model='next_open_and_scheduled_close_with_completed_bar_volume_caps',
+                execution_model=('next_open_and_scheduled_close_with_observed_prior_bar_volume_caps'
+                                 if require_observed_volume else 'next_open_and_scheduled_close_with_completed_bar_volume_caps'),
                 availability_policy=dataset.availability_policy,universe_policy='fixed_symbol_research_only',
                 validation_status='research_only_not_strategy_acceptance',broker_orders_submitted=0,
                 data_sha256=manifest['data_sha256'],code_sha256=research_code_hash(),
                 runtime=dict(python=sys.version.split()[0],numeric_engine='stdlib_decimal_and_statistics',
                              session_bounds='explicit_utc_with_system_America_New_York_validation'))
+
+
+def compare_warmup(dataset,*,policy,costs,initial_cash_usd=10000,evaluation_start=None):
+    """Compare both indicator windows using one dataset, cost model and volume rule."""
+    inputs=dict(policy=policy,costs=costs,initial_cash_usd=initial_cash_usd,
+                require_observed_volume=True,evaluation_start=evaluation_start)
+    return dict(same_day=backtest(dataset,**inputs),
+                prior_sessions=backtest(dataset,prior_sessions=True,**inputs),
+                evaluation_start=evaluation_start.isoformat() if evaluation_start is not None else None)

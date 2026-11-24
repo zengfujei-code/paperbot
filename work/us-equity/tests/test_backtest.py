@@ -15,11 +15,11 @@ class BacktestTests(unittest.TestCase):
                                start='2026-10-23',end='2026-10-23')
         self.bars=[Bar('AAPL',self.start+timedelta(minutes=15*i),self.download,
                        100+i,102+i,99+i,101+i,100000) for i in range(26)]
-    def run_case(self,bars=None,cost=None):
+    def run_case(self,bars=None,cost=None,**options):
         dataset=ResearchDataset.from_bars(self.bars if bars is None else bars,calendar=self.calendar,
             downloaded_at=self.download,availability_policy='vendor_history_assumed_at_close')
         return self.run_test(dataset,policy=self.Policy(entry_rsi_min=0,entry_rsi_max=100,exit_rsi=100),
-                             costs=cost or self.Cost(commission_per_share_usd=0.01,slippage_bps=10))
+                             costs=cost or self.Cost(commission_per_share_usd=0.01,slippage_bps=10),**options)
 
     def test_first_fill_uses_next_bar_open_and_actual_gap_price(self):
         bars=list(self.bars)
@@ -44,6 +44,53 @@ class BacktestTests(unittest.TestCase):
         with_costs=self.run_case()
         zero_costs=self.run_case(cost=self.Cost(commission_per_share_usd=0,slippage_bps=0))
         self.assertLess(with_costs['ending_equity_usd'],zero_costs['ending_equity_usd'])
+
+    def test_observable_volume_does_not_read_the_execution_bar_volume_at_its_open(self):
+        original = self.run_case(require_observed_volume=True)
+        bars = list(self.bars)
+        bars[21] = replace(bars[21],volume=0)
+        shifted = self.run_case(bars,require_observed_volume=True)
+        self.assertEqual(shifted['fills'][0],original['fills'][0])
+        self.assertEqual(shifted['fills'][0]['at'],bars[21].starts.isoformat())
+        self.assertNotEqual(self.run_case(bars)['fills'][0],shifted['fills'][0])
+
+    def test_paired_warmup_replays_the_same_sessions_and_costs(self):
+        from paperbot_us.backtest import compare_warmup
+
+        day = Session.from_alpaca(dict(date='2026-10-26',open='09:30',close='16:00'))
+        calendar = Calendar([*self.calendar.sessions.values(),day],start='2026-10-23',end='2026-10-26')
+        downloaded = day.closes + timedelta(days=1)
+        bars = [*self.bars, *(replace(bar,starts=day.opens+timedelta(minutes=15*i),
+                  received_at=downloaded,open=bar.open+30,high=bar.high+30,low=bar.low+30,close=bar.close+30)
+                  for i,bar in enumerate(self.bars))]
+        dataset = ResearchDataset.from_bars(bars,calendar=calendar,downloaded_at=downloaded,
+                                            availability_policy='vendor_history_assumed_at_close')
+        pair = compare_warmup(dataset,policy=self.Policy(entry_rsi_min=0,entry_rsi_max=100,exit_rsi=100),
+                              costs=self.Cost(.01,10))
+        baseline, warm = pair['same_day'],pair['prior_sessions']
+        for key in ('data_sha256','costs','execution_model','initial_cash_usd','availability_policy'):
+            self.assertEqual(baseline[key],warm[key])
+        self.assertIsNone(warm['decisions'][26]['features'])
+        self.assertIsNone(baseline['decisions'][27]['features'])
+        self.assertEqual(warm['decisions'][27]['features']['formula_version'],'regular-session-window-v1')
+        self.assertEqual(warm['decisions'][27]['fill']['at'],bars[27].starts.isoformat())
+        self.assertEqual((baseline['broker_orders_submitted'], warm['broker_orders_submitted']),(0,0))
+        later = compare_warmup(dataset,policy=self.Policy(entry_rsi_min=0,entry_rsi_max=100,exit_rsi=100),
+                               costs=self.Cost(.01,10),evaluation_start=day.day)
+        self.assertEqual(later['evaluation_start'],day.day.isoformat())
+        for final in (later['same_day'],later['prior_sessions']):
+            self.assertEqual(final['decisions'][0]['index'],26)
+            self.assertEqual(final['equity_curve'][0]['cash_usd'],10000)
+            self.assertTrue(all(fill['at'] >= bars[26].starts.isoformat() for fill in final['fills']))
+
+        # A late first-day receipt must wait for a later decision boundary.
+        late_bar = replace(bars[26],received_at=bars[26].ends+timedelta(seconds=10))
+        receipts = [replace(bar,received_at=bar.ends) for bar in bars]
+        receipts[26] = late_bar
+        archived = ResearchDataset.from_bars(receipts,calendar=calendar,downloaded_at=downloaded,
+                                             availability_policy='archived_receipts')
+        self.assertIsNone(compare_warmup(archived,policy=self.Policy(),costs=self.Cost(.01,10))
+                          ['prior_sessions']['decisions'][27]['features'])
 
     def test_missing_liquidity_does_not_fabricate_daily_exit(self):
         bars=list(self.bars)

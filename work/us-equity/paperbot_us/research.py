@@ -1,16 +1,16 @@
 """Explicit historical availability, complete sessions and chronological splits.
 
-This initial dataset is a fixed-symbol research input, not a historical market
-universe. Raw bars may only form same-session feature windows. Corporate-action
-and historical membership gates remain separate; no historical return is proof
-of what a live receiver would have known.
+This dataset carries fixed-symbol bars and an explicit availability policy.
+The optional prior-session window uses the same opening-price adjustment as
+shadow analysis. Corporate actions and historical membership require separate
+evidence.
 """
-from dataclasses import dataclass,fields
+from dataclasses import dataclass,fields,replace
 from datetime import date,datetime,timedelta
 import hashlib
 import json
 from .data import Bar,Calendar,Session,DataQualityError,utc_time
-from .quant import IndicatorSpec,indicators
+from .quant import IndicatorSpec,indicators,live_indicators
 
 
 @dataclass(frozen=True)
@@ -108,16 +108,27 @@ class ResearchDataset:
         normalized['data_sha256']=hashlib.sha256(_canonical(payload).encode()).hexdigest()
         return normalized
 
-    def indicators_for_open(self,index,*,spec):
-        if type(index) is not int or not 0<=index<len(self.bars) or not isinstance(spec,IndicatorSpec):
+    def indicators_for_open(self,index,*,spec,prior_sessions=False):
+        if (type(index) is not int or not 0<=index<len(self.bars) or not isinstance(spec,IndicatorSpec)
+                or type(prior_sessions) is not bool):
             raise DataQualityError('invalid historical event')
         now=self.bars[index].starts
-        session=self.calendar.at(now)
-        available=[bar for bar in self.bars[:index] if session.opens<=bar.starts and bar.ends<=now
-                   and (self.availability_policy=='vendor_history_assumed_at_close' or bar.received_at<=now)]
+        calendar=self.calendar
+        session=calendar.at(now)
+        earliest=session.opens
+        if prior_sessions:
+            earlier=sorted(s.opens for s in calendar.sessions.values() if s.opens<session.opens)[-2:]
+            if earlier: earliest=earlier[0]
+        assumed=self.availability_policy=='vendor_history_assumed_at_close'
+        available=[bar for bar in self.bars[:index] if earliest<=bar.starts and bar.ends<=now
+                   and (assumed or bar.received_at<=now)]
         if len(available)<spec.required_bars:
             raise DataQualityError('historical warmup unavailable')
         window=available[-spec.required_bars:]
+        if prior_sessions:
+            if assumed:
+                window=[replace(bar,received_at=bar.ends) for bar in window]
+            return live_indicators(window,calendar=calendar,as_of=now,spec=spec,prior_sessions=True)
         if any(a.ends!=b.starts for a,b in zip(window,window[1:])) or not 0<=(now-window[-1].ends).total_seconds()<=1020:
             raise DataQualityError('historical window missing or stale')
         return indicators([b.close for b in window],[b.volume for b in window],spec=spec)
