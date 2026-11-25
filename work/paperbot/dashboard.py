@@ -1186,6 +1186,64 @@ async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'
 </script></body></html>"""
 
 
+def public_us_status(snapshot: dict[str, Any]) -> dict[str, Any]:
+    scan = snapshot.get('scan') or {}
+    return dict(view='public', mode='paper', system_status=snapshot.get('system_status'),
+                accounting_ok=snapshot.get('accounting_ok') is True,
+                profit_usd=snapshot.get('profit_usd'), return_pct=snapshot.get('return_pct'),
+                observed_at=snapshot.get('observed_at'),
+                scan={name: scan.get(name) for name in ('status','pool_size','checked_count','candidate_count','as_of')})
+
+
+PUBLIC_US_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paperbot 美股模拟状态</title>
+<style>
+  :root{color-scheme:dark;background:#101923;color:#f0f5fb;font:16px system-ui,"Microsoft YaHei",sans-serif}
+  body{margin:0}main{max-width:680px;margin:clamp(32px,10vh,100px) auto;padding:0 24px 48px}
+  header{border-bottom:1px solid #344556;padding-bottom:20px}
+  h1{font-size:clamp(1.6rem,5vw,2.25rem);margin:0;letter-spacing:-.03em}
+  p{margin:9px 0 0;color:#aebdcb}#status{color:#d8ebfa;min-height:1.5em}
+  dl{margin:0}.pnl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 24px;padding:24px 0;border-bottom:1px solid #344556}
+  dt{color:#aebdcb;font-size:.9rem}dd{margin:6px 0 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+  .pnl dd{font-size:clamp(1.3rem,5.8vw,2.3rem);font-weight:650}
+  .positive{color:#78ddba}.negative{color:#ff9b9b}
+  .scan{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:18px;padding:22px 0}
+  footer{border-top:1px solid #344556;padding-top:14px;font-size:.88rem;color:#aebdcb}
+</style></head><body><main>
+  <header><h1>Paperbot 美股模拟状态</h1><p id="status" role="status">正在读取运行状态</p></header>
+  <dl class="pnl"><div><dt>模拟盈亏（USD）</dt><dd id="profit">—</dd></div><div><dt>模拟收益率</dt><dd id="return">—</dd></div></dl>
+  <dl class="scan"><div><dt>扫描股票池</dt><dd id="pool">—</dd></div><div><dt>本批已检查</dt><dd id="checked">—</dd></div><div><dt>本批候选</dt><dd id="candidates">—</dd></div></dl>
+  <footer id="updated">账户快照待更新</footer>
+</main><script>
+  const currency=new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2,signDisplay:'exceptZero'});
+  const integer=new Intl.NumberFormat('zh-CN');
+  const clock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'medium',timeStyle:'medium'});
+  const field=id=>document.getElementById(id);
+  function paint(data){
+    field('status').textContent=data.system_status||'运行状态暂时不可用';
+    for(const [id,value,suffix] of [['profit',data.profit_usd,''],['return',data.return_pct,'%']]){
+      const available=data.accounting_ok===true&&Number.isFinite(value);
+      field(id).textContent=available?currency.format(value)+suffix:'—';
+      field(id).className=available?(value>0?'positive':value<0?'negative':''):'';
+    }
+    const scan=data.scan||{};
+    for(const [id,value] of [['pool',scan.pool_size],['checked',scan.checked_count],['candidates',scan.candidate_count]]){
+      field(id).textContent=Number.isInteger(value)?integer.format(value):'—';
+    }
+    field('updated').textContent=Number.isFinite(data.observed_at)?'账户快照 '+clock.format(data.observed_at*1000)+' · 北京时间':'账户快照待更新';
+  }
+  async function refresh(){
+    try{
+      const result=await fetch('/api/us/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});
+      if(!result.ok) throw new Error('status unavailable');
+      paint(await result.json());
+    }catch{paint({});}
+  }
+  refresh();setInterval(refresh,10000);
+</script></body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     market_path = None
 
@@ -1202,12 +1260,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path in ('/us','/us/'):
-            self._send(200,"text/html; charset=utf-8",US_PAGE.encode('utf-8'))
+            page = PUBLIC_US_PAGE if self.market_path is None else US_PAGE
+            self._send(200,"text/html; charset=utf-8",page.encode('utf-8'))
         elif self.path=='/api/us/status':
             value=read_us_snapshot(market_path=self.market_path)
             if self.market_path is None:
-                value.pop('open_orders',None)
-                value['view']='public'
+                value=public_us_status(value)
             else:
                 value['view']='personal'
                 now=time.time()

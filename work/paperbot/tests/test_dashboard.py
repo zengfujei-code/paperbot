@@ -195,15 +195,21 @@ class DashboardTests(unittest.TestCase):
             decision=dict(symbol='AAPL')
             if market_path == US_MARKET_PATH:
                 decision['bars']=[[1700000000,100,103,99,102,60]]
-            return dict(analysis=dict(decisions=[decision]),open_orders=[dict(symbol='AAPL')])
+            return dict(mode='paper',system_status='模拟试运行期限已结束',accounting_ok=True,
+                        profit_usd=12.25,return_pct=.1225,observed_at=1700000000,
+                        scan=dict(status='ok',pool_size=13210,checked_count=100,candidate_count=4,
+                                  as_of=1700000000,private='PRIVATE_SCAN'),
+                        analysis=dict(decisions=[decision]),model=dict(decisions=[decision]),
+                        cash_usd=9600,holdings=[dict(symbol='AAPL')],recent_trades=[dict(symbol='AAPL')],
+                        open_orders=[dict(symbol='AAPL')],account_id='PRIVATE_ACCOUNT')
 
-        def request(handler,host=None):
+        def request(handler,host=None,path='/api/us/status'):
             with ThreadingHTTPServer(('127.0.0.1',0),handler) as server:
                 thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True)
                 thread.start()
                 conn=HTTPConnection('127.0.0.1',server.server_port,timeout=3)
                 try:
-                    conn.request('GET','/api/us/status',headers={} if host is None else {'Host':host})
+                    conn.request('GET',path,headers={} if host is None else {'Host':host})
                     response=conn.getresponse()
                     return response.status,response.read()
                 finally:
@@ -217,12 +223,17 @@ class DashboardTests(unittest.TestCase):
             code,raw=request(Handler)
             self.assertEqual(code,200)
             public=json.loads(raw)
-            self.assertNotIn('open_orders',public)
-            self.assertNotIn('broker_open_orders',public)
+            self.assertEqual(set(public),{'view','mode','system_status','accounting_ok','profit_usd',
+                                          'return_pct','observed_at','scan'})
+            self.assertEqual(public['profit_usd'],12.25)
+            self.assertEqual(public['scan']['checked_count'],100)
+            self.assertNotIn('PRIVATE',raw.decode())
             broker.assert_not_called()
             market.assert_not_called()
-            self.assertNotIn('history_market',public)
-            self.assertNotIn('bars',public['analysis']['decisions'][0])
+            code,html=request(Handler,path='/us')
+            self.assertEqual(code,200)
+            self.assertIn('模拟盈亏',html.decode())
+            self.assertNotIn('未结订单',html.decode())
             code,raw=request(PersonalHandler)
             self.assertEqual(code,200)
             personal=json.loads(raw)
