@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Paperbot US aggressive shadow research
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+AccuracySec=2s
+Unit=paperbot-us-aggressive-shadow.service
+
+[Install]
+WantedBy=timers.target

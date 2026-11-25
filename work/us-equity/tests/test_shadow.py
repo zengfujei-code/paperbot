@@ -64,6 +64,24 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual(sources['TA'], new_batch)
         self.assertNotEqual(sources['AAPL'], new_batch)
 
+    def test_aggressive_research_uses_the_wider_bound_and_replays_the_policy(self):
+        self.now += timedelta(seconds=25)
+        self.append_scan(tuple('T'+letter for letter in 'ABCDEFGHIJKLMNOPQRSTUVWX'))
+        path = self.root/'challenger.sqlite'
+        result = self.m.analyze_once(client=self.client,scan_archive=self.scan.path,archive=path,
+            publish=self.root/'challenger.json',clock=lambda:self.now,aggressive_research=True)
+        self.assertEqual(len(result['decisions']), 24)
+        self.assertFalse(result['execution_enabled'])
+        with closing(sqlite3.connect(path)) as db:
+            records = [json.loads(raw) for raw, in db.execute('SELECT payload FROM observations')]
+        decisions = [record for record in records if record['kind']=='decision']
+        self.assertEqual(len(decisions), 24)
+        for decision in decisions:
+            self.assertEqual(decision['policy']['min_volume_ratio'],.9)
+            self.assertEqual(decision['policy']['entry_rsi_min'],40)
+            self.assertEqual(decision['policy']['entry_rsi_max'],80)
+            self.assertEqual(self.m.replay_decision(decision)['final_action'],'hold')
+
     def test_a_newer_rejected_symbol_does_not_reenter_from_an_older_scan(self):
         self.now += timedelta(seconds=25)
         self.append_scan(('AAPL',), quote=False)

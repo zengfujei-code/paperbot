@@ -22,6 +22,9 @@ from .runner import _exclusive
 SCAN_LOOKBACK_BATCHES = 6
 SCAN_MAX_AGE_SECONDS = 180
 MAX_ANALYSIS_SYMBOLS = 12
+AGGRESSIVE_SCAN_LOOKBACK_BATCHES = 12
+AGGRESSIVE_MAX_ANALYSIS_SYMBOLS = 24
+AGGRESSIVE_RESEARCH_POLICY = ReferencePolicy(entry_rsi_min=40,entry_rsi_max=80,min_volume_ratio=.9)
 
 
 def _json(value):
@@ -63,7 +66,8 @@ def _last_decision(archive,identity):
 
 def replay_decision(record):
     """Recompute a successful rule decision using only preserved normalized inputs."""
-    policy=ReferencePolicy()
+    policy = (AGGRESSIVE_RESEARCH_POLICY if record.get('policy') == policy_record(AGGRESSIVE_RESEARCH_POLICY)
+              else ReferencePolicy())
     if (record.get('kind')!='decision' or record.get('reason')!='rules_evaluated'
             or record.get('code_sha256')!=_version() or record.get('policy')!=policy_record(policy)):
         raise ValueError('unsupported shadow replay')
@@ -83,14 +87,16 @@ def replay_decision(record):
     return expected
 
 
-def recent_scan_selection(scan_archive, now):
+def recent_scan_selection(scan_archive, now, *, aggressive_research=False):
     """Keep each symbol's newest verified scan result in a bounded sample."""
     source = ScanArchive(scan_archive)
     if source.path.is_symlink():
         raise ValueError('scan link refused')
+    lookback = AGGRESSIVE_SCAN_LOOKBACK_BATCHES if aggressive_research else SCAN_LOOKBACK_BATCHES
+    limit = AGGRESSIVE_MAX_ANALYSIS_SYMBOLS if aggressive_research else MAX_ANALYSIS_SYMBOLS
     with closing(sqlite3.connect(source.path.as_uri()+'?mode=ro',uri=True,timeout=10)) as db:
         runs = db.execute('SELECT run_id FROM scans ORDER BY rowid DESC LIMIT ?',
-                          (SCAN_LOOKBACK_BATCHES,)).fetchall()
+                          (lookback,)).fetchall()
     if not runs:
         raise ValueError('missing scan')
     seen = set()
@@ -107,25 +113,26 @@ def recent_scan_selection(scan_archive, now):
         candidates.extend((row, run_id) for row in scan['candidates'] if row['symbol'] not in seen)
         seen.update(asset['symbol'] for asset in record['inputs']['universe']['assets'])
     candidates.sort(key=lambda pair: (-pair[0]['price_volume_proxy_usd'], pair[0]['symbol']))
-    return {row['symbol']: run_id for row, run_id in candidates[:MAX_ANALYSIS_SYMBOLS]}
+    return {row['symbol']: run_id for row, run_id in candidates[:limit]}
 
 
-def analyze_once(*,client,scan_archive,archive,publish,clock=None,prior_sessions=False):
+def analyze_once(*,client,scan_archive,archive,publish,clock=None,prior_sessions=False,aggressive_research=False):
     clock=clock or (lambda:datetime.now(timezone.utc));now=utc_time(clock())
     result=dict(schema=1,mode='paper',phase='shadow',execution_enabled=False,model_status='not_configured',
         generated_at=now.timestamp(),analysis_started_at=None,status='unavailable',decisions=[],audit_sha256=None)
     journal=ObservationArchive(archive)
     try:
-        if type(prior_sessions) is not bool:
-            raise ValueError('explicit session history mode required')
+        if type(prior_sessions) is not bool or type(aggressive_research) is not bool:
+            raise ValueError('explicit session history and research settings required')
         with _exclusive(Path(archive)):
             if journal.path.exists(): journal.verify()
-            code=_version();policy=ReferencePolicy();day=now.astimezone(ZoneInfo('America/New_York')).date()
+            code=_version();day=now.astimezone(ZoneInfo('America/New_York')).date()
+            policy=AGGRESSIVE_RESEARCH_POLICY if aggressive_research else ReferencePolicy()
             first_day=day-timedelta(days=10) if prior_sessions else day
             calendar=client.calendar(first_day.isoformat(),day.isoformat());now=utc_time(clock());session=calendar.at(now)
-            selection=recent_scan_selection(scan_archive,now) if session is not None else {}
+            selection=recent_scan_selection(scan_archive,now,aggressive_research=aggressive_research) if session is not None else {}
             bucket=int(now.timestamp()//900)
-            heartbeat_id=_identity('cycle',code,day.isoformat(),bucket,'open' if session else 'closed',prior_sessions)
+            heartbeat_id=_identity('cycle',code,day.isoformat(),bucket,'open' if session else 'closed',prior_sessions,aggressive_research)
             pulse=_find(journal,heartbeat_id)
             if pulse is None:
                 pulse=journal.append(dict(generated_at=now.timestamp(),identity=heartbeat_id,kind='cycle',code_sha256=code,
@@ -190,10 +197,11 @@ def main():
     parser=argparse.ArgumentParser(description='GET-only continuous quantitative shadow analysis')
     for name in ('archive','scan-archive','publish'): parser.add_argument('--'+name,required=True)
     parser.add_argument('--prior-sessions',action='store_true',help='use prior regular-session bars for warm-up')
+    parser.add_argument('--aggressive-research',action='store_true',help='use the wider, more sensitive shadow-only policy')
     args=parser.parse_args()
     try:
         result=analyze_once(client=AlpacaDataClient.from_environment(),scan_archive=args.scan_archive,
-            archive=args.archive,publish=args.publish,prior_sessions=args.prior_sessions)
+            archive=args.archive,publish=args.publish,prior_sessions=args.prior_sessions,aggressive_research=args.aggressive_research)
         print(json.dumps(dict(status=result['status'],phase='shadow',orders_submitted=0)),flush=True)
         return int(result['status']=='unavailable')
     except Exception:

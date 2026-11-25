@@ -1,0 +1,32 @@
+[Unit]
+Description=Paperbot US aggressive shadow research
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=paperbot-us
+Group=paperbot-us
+WorkingDirectory=/opt/ai-papertrade/us-monitor/aggressive-current
+EnvironmentFile=/opt/ai-papertrade/secrets/alpaca-paper.env
+ExecStart=/usr/bin/python3 -B -m paperbot_us.shadow --aggressive-research --prior-sessions --archive /var/lib/paperbot-us-shadow-aggressive/decisions.sqlite --scan-archive /var/lib/paperbot-us/scans-timeparse.sqlite --publish /var/lib/paperbot-us-shadow-aggressive/analysis.json
+TimeoutStartSec=95
+UMask=0077
+StateDirectory=paperbot-us-shadow-aggressive
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+ReadOnlyPaths=/var/lib/paperbot-us
+InaccessiblePaths=-/var/lib/paperbot-us-pilot -/var/lib/paperbot-us-research -/var/lib/paperbot-us-model -/opt/ai-papertrade/secrets
+CPUQuota=20%
+MemoryMax=128M
+TasksMax=16
