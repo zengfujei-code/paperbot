@@ -1,5 +1,6 @@
 import json,tempfile,time,unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 class PilotDashboardTests(unittest.TestCase):
@@ -74,6 +75,21 @@ class PilotDashboardTests(unittest.TestCase):
         self.path.write_text('{}')
         r=read_us_snapshot(self.path.with_name('status.json'),pilot_path=self.path,now=self.now)
         self.assertFalse(r['accounting_ok']);self.assertIsNone(r['profit_usd'])
+
+    def test_current_scan_stays_visible_during_pilot_reconciliation(self):
+        status = self.path.with_name('status.json')
+        scan = dict(status='ok',as_of=self.now-5,pool_size=13210,checked_count=100,candidate_count=4)
+        status.write_text(json.dumps(dict(schema=1,mode='paper',currency='USD',capital_usd=10000,
+            phase='observing',execution_enabled=False,paper_started_at=None,generated_at=self.now-1,
+            status='account_unreconciled',scan=scan)))
+        self.value.update(status='reconciliation_pending',execution_enabled=False,accounting_ok=False,
+                          positions_count=None,open_orders_count=None)
+        with patch('dashboard.US_STATUS_PATH',status):
+            result = self.read()
+        self.assertEqual(result['pilot_status'],'reconciliation_pending')
+        self.assertFalse(result['accounting_ok'])
+        self.assertIsNone(result['profit_usd'])
+        self.assertEqual(result['scan'],scan)
 
 
 if __name__=='__main__':unittest.main()

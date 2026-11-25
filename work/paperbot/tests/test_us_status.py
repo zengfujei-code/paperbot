@@ -124,6 +124,18 @@ class USStatusTests(unittest.TestCase):
         for change in (dict(generated_at=self.now-76),dict(execution_enabled=True)):
             self.path.write_text(json.dumps({**value,**change}),encoding='utf-8')
             self.assertEqual(read_us_analysis(self.path,now=self.now)['status'],'unavailable')
+        template = value['decisions'][0]
+        broad = [dict(template, symbol='T'+letter, features=dict(template['features'],
+                      formula_version='regular-session-window-v1')) for letter in 'ABCDEFGHIJKL']
+        for decisions, expected in ((broad[:1], 'analyzing'), (broad, 'analyzing'),
+                                    (broad+[dict(broad[0], symbol='TM')], 'unavailable')):
+            with self.subTest(size=len(decisions)):
+                self.path.write_text(json.dumps({**value, 'decisions':decisions}), encoding='utf-8')
+                result = read_us_analysis(self.path, now=self.now)
+                self.assertEqual(result['status'], expected)
+                if expected == 'analyzing':
+                    self.assertEqual([row['symbol'] for row in result['decisions']],
+                                     [row['symbol'] for row in decisions])
         value['decisions'][0]['bar_ends_at']=self.now-86400
         self.path.write_text(json.dumps(value),encoding='utf-8')
         self.assertEqual(read_us_analysis(self.path,now=self.now)['status'],'unavailable')

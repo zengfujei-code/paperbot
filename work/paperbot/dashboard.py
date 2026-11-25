@@ -29,6 +29,8 @@ US_MODEL_PATH = Path(os.getenv("DASHBOARD_US_MODEL_PATH", "/data/us/model.json")
 US_MARKET_PATH = Path(os.getenv("DASHBOARD_US_MARKET_PATH", "/var/lib/paperbot-us-shadow/market.json"))
 US_BROKER_ORDERS_PATH = Path(os.getenv("DASHBOARD_US_BROKER_ORDERS_PATH", "/var/lib/paperbot-us-personal-orders/orders.json"))
 US_HISTORY_MARKET_PATH = Path(os.getenv("DASHBOARD_US_HISTORY_MARKET_PATH", "/var/lib/paperbot-us-personal-market/market.json"))
+US_ANALYSIS_MAX_SYMBOLS = 12
+US_ANALYSIS_FORMULAS = frozenset(('simple-window-v1', 'regular-session-window-v1'))
 
 
 def _load_json(path: Path, fallback: dict[str, Any]) -> dict[str, Any]:
@@ -312,7 +314,8 @@ def read_us_analysis(path: Path = US_ANALYSIS_PATH, *, now: float | None = None,
                 or not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest)
                 or value.get('status') not in ('analyzing','market_closed')): return fallback
         rows=value.get('decisions');clean=[]
-        if not isinstance(rows,list) or len(rows)>3 or (value['status']=='market_closed' and rows): return fallback
+        if (not isinstance(rows,list) or len(rows)>US_ANALYSIS_MAX_SYMBOLS
+                or (value['status']=='market_closed' and rows)): return fallback
         for row in rows:
             symbol=row['symbol'];generated=_number(row.get('generated_at'));ends=_number(row.get('bar_ends_at'))
             if (not isinstance(symbol,str) or not re.fullmatch(r'[A-Z][A-Z0-9.\-/]{0,19}',symbol)
@@ -331,7 +334,7 @@ def read_us_analysis(path: Path = US_ANALYSIS_PATH, *, now: float | None = None,
                         or not 0<=output['rsi_sma']<=100 or output['momentum_fraction']<=-1
                         or output['volatility_15m_fraction']<0 or output['volume_ratio']<0
                         or features.get('interval_seconds')!=900 or features.get('volatility_annualized') is not False
-                        or features.get('formula_version')!='simple-window-v1'): return fallback
+                        or features.get('formula_version') not in US_ANALYSIS_FORMULAS): return fallback
             elif features is not None or row['entry_candidate'] or row['exit_candidate']: return fallback
             clean.append(dict(symbol=symbol,generated_at=generated,bar_ends_at=ends,features=output,
                 entry_candidate=row['entry_candidate'],exit_candidate=row['exit_candidate'],final_action='hold',
@@ -492,7 +495,7 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None,
         observed_at=None,observing_started_at=None,paper_started_at=None,details_ok=False,
         holdings=[],recent_trades=[],open_orders=None,holdings_limited=False,history_window_limited=False,
         analysis=read_us_analysis(now=now,market_path=market_path),model=read_us_model(now=now),
-        scan=dict(status='unavailable',as_of=None,pool_size=None,checked_count=None,candidate_count=None))
+        scan=read_us_snapshot(US_STATUS_PATH,now=now,pilot_path=None)['scan'])
     def read(target):
         if target.is_symlink():raise ValueError('projection link refused')
         with target.open('rb') as handle:raw=handle.read(65537)
@@ -530,13 +533,15 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None,
             pilot_status=status)
         started=_number(value.get('started_at'))
         if started is not None and 0<started<=generated:result.update(observing_started_at=started,paper_started_at=started)
+        positions_count=value.get('positions_count')
+        if value.get('accounting_ok') is not True or type(positions_count) is not int: return result
         # Reuse the existing explicit financial/stock allowlist. This is the
         # last verified book observation, labelled with its real timestamp.
-        details=_us_details({**value,'details_ok':True,'holdings_limited':value.get('positions_count',0)>20,
+        details=_us_details({**value,'details_ok':True,'holdings_limited':positions_count>20,
             'history_window_limited':False},generated,generated,'a'*64,generated)
         fields=('equity_usd','cash_usd','profit_usd','return_pct')
         numbers={n:_number(value.get(n)) for n in fields}
-        good=(value.get('accounting_ok') is True and details.get('details_ok') is True
+        good=(details.get('details_ok') is True
             and all(v is not None and abs(v)<=1e12 for v in numbers.values())
             and abs(numbers['equity_usd']-10000-numbers['profit_usd'])<.011
             and abs(numbers['profit_usd']/100-numbers['return_pct'])<.000001
@@ -544,7 +549,6 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None,
         if good:
             result.update(numbers,accounting_ok=True,**details)
             result['open_orders']=_us_open_orders(value,details['open_orders_count'],generated)
-        result['scan']=read_us_snapshot(US_STATUS_PATH,now=now,pilot_path=None)['scan']
         return result
     except (OSError,ValueError,TypeError,KeyError,OverflowError):return result
 
@@ -1125,7 +1129,12 @@ function paint(d) {
   text('checked',count(scan.checked_count));
   text('candidates',count(scan.candidate_count));
   text('scanTime',timestamp(scan.as_of));
-  text('scanStatus',scan.status === 'ok' ? '本轮扫描已记录 · 候选等待进一步评估' :
+  const analysis = list(d.analysis?.decisions);
+  const scanDetail = d.analysis?.status === 'analyzing'
+    ? '近几批送入量化 ' + analysis.length + ' 只 · 有效指标 ' + analysis.filter(row => row.features).length
+      + ' 只 · 入场候选 ' + analysis.filter(row => row.entry_candidate).length + ' 只'
+    : '本批行情已记录 · 候选等待进一步评估';
+  text('scanStatus',scan.status === 'ok' ? scanDetail :
     scan.status === 'market_closed' ? '美股休市 · 扫描随交易时段恢复' : '行情扫描暂待更新');
   text('quality',(checked ? '账户已对账' : '资金数字等待对账') + ' · 北京时间 · 虚拟账户');
   paintStocks(d);
