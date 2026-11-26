@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Paperbot US paired shadow outcomes
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+AccuracySec=2s
+Unit=paperbot-us-shadow-followup.service
+
+[Install]
+WantedBy=timers.target
