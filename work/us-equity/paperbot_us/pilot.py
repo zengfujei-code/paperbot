@@ -5,7 +5,7 @@ coordinator retains independent accounting, risk, controls and original decision
 replay. It never uses a model's confidence as a probability or bypasses a veto.
 """
 from datetime import datetime,timedelta,timezone
-from decimal import Decimal,ROUND_DOWN
+from decimal import Decimal,ROUND_DOWN,localcontext
 import hashlib
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -16,7 +16,7 @@ from .controls import ControlJournal
 from .data import utc_time
 from .decision_journal import (DecisionJournal,capture_decision,capture_close_decision,strategy_digest)
 from .execution_policy import PolicySnapshot
-from .monitor import _publish
+from .monitor import ObservationArchive,_publish
 from .native_admission import NativeEntrySources,admit_entry
 from .native_cleanup import project_groups
 from .native_close import prepare_close,NativeCloseGateway
@@ -25,11 +25,24 @@ from .native_recovery import NativeEntryRecovery
 from .native_risk_view import prepare_native_risk_view
 from .orders import ACTIVE,OrderLedger,_hash,_json,_base,_ts
 from .replay_bridge import regular_bytes,strict_json
+from .review_queue import (ArchivePosition,ReviewBatch,ReviewCursorStore,ReviewQueueError,
+    ReviewCursor,ReviewReference,model_review_head,pending_model_reviews)
 from .risk import Quote,RiskLimits,RiskState,OrderIntent,_identity
 from .runner import _exclusive
 
 
 class PilotError(RuntimeError):pass
+
+
+REVIEW_BATCH_LIMIT=8
+REVIEW_FAILURE_STATUSES=frozenset(('review_cursor_uninitialized','review_cursor_unavailable',
+    'review_queue_unavailable','review_replay_unavailable'))
+
+
+def account_loss_trigger(*,day_start_equity_usd,high_water_equity_usd,equity,limits):
+    """Either account-level loss limit independently requires risk reduction."""
+    return (day_start_equity_usd-equity>=limits.max_daily_loss_usd
+        or high_water_equity_usd-equity>=limits.max_drawdown_usd)
 
 
 class PilotAuthorization:
@@ -83,7 +96,7 @@ def retire_unsent_entry(ledger,identity,*,now):
 class PilotCoordinator:
     def __init__(self,*,broker,ledger,book,baselines,controls,decisions,repair_decisions,
                  reconciler,policy,authorization,continuity,sources,calendar,limits,snapshots,
-                 quote_reader=None,clock=None):
+                 review_cursor,quote_reader=None,clock=None):
         for value,exact in ((broker,PaperBroker),(ledger,OrderLedger),(book,AccountBook),
                 (controls,ControlJournal),(decisions,DecisionJournal),(authorization,PilotAuthorization)):
             if type(value) is not exact:raise PilotError('exact_pilot_dependencies_required')
@@ -91,11 +104,13 @@ class PilotCoordinator:
         self.controls,self.decisions,self.repair_decisions=controls,decisions,repair_decisions
         self.reconciler,self.policy,self.authorization=reconciler,policy,authorization
         self.continuity,self.sources,self.calendar,self.limits=continuity,sources,calendar,limits
-        self.snapshots=snapshots;self.quote_reader=quote_reader
+        self.snapshots=snapshots;self.review_cursor=review_cursor;self.quote_reader=quote_reader
         self.clock=clock or (lambda:datetime.now(timezone.utc))
         self.lock_path=ledger.path.with_name('execution-global')
         self.result=None
         self.account_received_at = None
+        self.review_observation=None
+        self.review_backlog=False
 
     def now(self):return utc_time(self.clock())
 
@@ -103,7 +118,7 @@ class PilotCoordinator:
         from .native_reconciler import _expected
         r=book.receipt.result;a=book.account
         costs={p.symbol:p.average_cost_usd for p in r.inventory}
-        orders=_expected(self.ledger.all_orders())
+        records=self.ledger.all_orders();orders=_expected(records)
         open_count=sum(o['status'] not in ('filled','canceled','expired','rejected','held') for o in orders.values())
         trades=[]
         for o in orders.values():
@@ -112,6 +127,16 @@ class PilotCoordinator:
                     average_price_usd=float(o['notional']/o['filled_quantity']),reported_at=o['updated'].timestamp(),
                     status='filled' if o['filled_quantity']==o['quantity'] else 'partially_filled',
                     time_kind='updated_at'))
+        # Protective stops are OTO child orders. Their fills must remain visible
+        # as the corresponding sell, not only as a vanished position.
+        for record in records:
+            stop=(record.get('native_stop') or {}).get('stop')
+            if stop is None or not stop.get('filled_quantity'):continue
+            trades.append(dict(symbol=record['intent']['symbol'],side='sell',quantity=stop['filled_quantity'],
+                average_price_usd=float(stop['average_fill_price_usd']),
+                reported_at=utc_time(stop['updated_at']).timestamp(),
+                status='filled' if stop['filled_quantity']==stop['quantity'] else 'partially_filled',
+                time_kind='updated_at'))
         return dict(account_observed_at=book.receipt.as_of.timestamp(),cash_usd=float(a.cash_usd),equity_usd=float(a.equity_usd),
             profit_usd=float(r.profit_usd),return_pct=float(r.profit_usd)/100,
             positions_count=len(a.positions),open_orders_count=open_count,
@@ -142,7 +167,8 @@ class PilotCoordinator:
             approval=self.authorization.verify(policy=self.policy,limits=self.limits,now=now,allow_expired=True)
             report['started_at']=utc_time(approval['approved_at']).timestamp()
             report['execution_enabled']=now<utc_time(approval['expires_at']) and not c.halt_orders and status not in (
-                'continuity_unavailable','authorization_unavailable','cycle_unavailable','strategy_changed')
+                'continuity_unavailable','authorization_unavailable','cycle_unavailable','strategy_changed',
+                *REVIEW_FAILURE_STATUSES)
             if cycle is not None:
                 book=self.book.snapshot()
                 if (book.receipt==cycle.book_receipt and book.receipt.result.reconciled
@@ -158,7 +184,131 @@ class PilotCoordinator:
                 except Exception:
                     pass
         except Exception:report['execution_enabled']=False
-        self.result=report;return report
+        self.result=report
+        self._refresh_review_report()
+        return report
+
+    def _review_cursor(self,*,opening):
+        try:
+            head=model_review_head(self.sources.model_archive)
+            if type(self.review_cursor) is ReviewCursorStore:
+                if not self.review_cursor.path.exists() and not self.review_cursor.path.is_symlink():
+                    if opening:
+                        raise PilotError('review_cursor_uninitialized')
+                    return self.review_cursor.initialize(head)
+                if self.review_cursor.path.is_symlink():
+                    raise PilotError('review_cursor_unavailable')
+                try:
+                    return self.review_cursor.read(current_head=head)
+                except ReviewQueueError:
+                    raise PilotError('review_cursor_unavailable') from None
+            # Existing callers may pass an already pinned cursor. It is immutable
+            # for the current coordinator and cannot silently initialize history.
+            if (type(self.review_cursor) is not ReviewCursor
+                    or self.review_cursor.observed_head.sequence>head.sequence
+                    or (self.review_cursor.observed_head.sequence==head.sequence
+                        and self.review_cursor.observed_head.digest!=head.digest)):
+                raise PilotError('review_cursor_unavailable')
+            return self.review_cursor
+        except PilotError:
+            raise
+        except ReviewQueueError:
+            raise PilotError('review_queue_unavailable') from None
+        except Exception:
+            raise PilotError('review_cursor_unavailable') from None
+
+    def _verified_review(self,reference,head):
+        if type(reference) is not ReviewReference or type(head) is not ArchivePosition:
+            raise PilotError('review_queue_contract')
+        try:
+            # A synthetic fixture may contain several valid review identities for
+            # one source bar. The pinned verifier selects by identity and still
+            # rechecks every archive record and the current model head.
+            evidence=self.sources.bridge.review(self.sources.model_archive,reference.identity,
+                source_archive=self.sources.quant_archive,expected_model_head=head.witness())
+            proof=evidence.read()
+            quant=proof['quant']['record'];model=proof['model']['record']
+            if (proof['model']['sequence']!=reference.sequence
+                    or quant['symbol']!=reference.symbol
+                    or model['receipt']['action']!=reference.action):
+                raise ValueError('review queue binding mismatch')
+            return evidence
+        except Exception:
+            raise PilotError('review_replay_unavailable') from None
+
+    def _review_priority(self,reviews):
+        if type(reviews) is not tuple or any(type(item) is not ReviewReference for item in reviews):
+            raise PilotError('review_queue_contract')
+        held={p.symbol for p in self.book.snapshot().account.positions}
+        priority=[]
+        for review in reviews:
+            if review.symbol in held and review.action=='sell' and review.exit_candidate:rank=0
+            elif review.action=='buy' and review.entry_candidate:rank=1
+            else:rank=2
+            priority.append((rank,review.sequence,review))
+        return min(priority,key=lambda item:(item[0],item[1]))[2]
+
+    def _next_review(self,*,opening,cycle):
+        try:
+            cursor=self._review_cursor(opening=opening)
+            batch=pending_model_reviews(self.sources.model_archive,
+                after_sequence=cursor.cursor_sequence,limit=REVIEW_BATCH_LIMIT)
+            self.review_backlog=len(batch.reviews)>1
+            if self.result is not None:
+                self.result.update(review_cursor_sequence=cursor.cursor_sequence,
+                    review_head_sequence=batch.head.sequence,review_backlog=self.review_backlog)
+            if not batch.reviews:
+                self.review_observation=None
+                return None,None,batch
+            selected=self._review_priority(batch.reviews)
+            source=self._verified_review(selected,batch.head)
+            self.review_observation=dict(cursor_sequence=cursor.cursor_sequence,
+                head_sequence=batch.head.sequence,review_sequence=selected.sequence,
+                review_digest=selected.identity,backlog=self.review_backlog)
+            return source,selected,batch
+        except PilotError:
+            raise
+        except Exception:
+            raise PilotError('review_queue_unavailable') from None
+
+    def _refresh_review_report(self):
+        if self.result is None:
+            return
+        try:
+            cursor=self._review_cursor(opening=False)
+            self.result.update(review_cursor_sequence=cursor.cursor_sequence,
+                review_head_sequence=cursor.observed_head.sequence,review_backlog=self.review_backlog)
+        except PilotError:
+            pass
+
+    def _advance_review(self,review,batch):
+        if type(review) is not ReviewReference or type(batch) is not ReviewBatch:
+            raise PilotError('review_queue_contract')
+        if self.review_observation is None:
+            raise PilotError('review_cursor_unavailable')
+        if (review not in batch.reviews
+                or self.review_observation.get('review_sequence')!=review.sequence
+                or self.review_observation.get('review_digest')!=review.identity
+                or self.review_observation.get('head_sequence')!=batch.head.sequence):
+            raise PilotError('review_queue_contract')
+        try:
+            if type(self.review_cursor) is ReviewCursorStore:
+                self.review_cursor.advance(expected_cursor=self.review_observation['cursor_sequence'],
+                    review=review,head=batch.head)
+            self.review_backlog=len(batch.reviews)>1
+            self.review_observation=None
+            if self.result is not None:
+                self.result.update(review_cursor_sequence=review.sequence,
+                    review_head_sequence=batch.head.sequence,review_backlog=self.review_backlog)
+        except Exception:
+            raise PilotError('review_cursor_unavailable') from None
+
+    def _advance_verified_review(self,review,batch):
+        try:
+            self._advance_review(review,batch)
+        except PilotError as error:
+            return str(error)
+        return None
 
     def _quotes(self,symbols):
         raw=self.snapshots(sorted(set(symbols))) if symbols else {}
@@ -221,6 +371,7 @@ class PilotCoordinator:
         except Exception:return self._report('cycle_unavailable')
 
     def _tick_locked(self):
+        self.review_backlog=False
         control=self.controls.read(now=self.now())
         # GET recovery always precedes any new admission. Expiry never resolves
         # a claimed submission. Existing broker stops survive pause/halt.
@@ -262,30 +413,47 @@ class PilotCoordinator:
                                                       cycle=cycle, calendar=self.calendar, now=now)
             return self._repair_or_wait(cycle,control)
         self.baselines.observe(book=self.book,cycle=cycle,calendar=self.calendar,now=self.now())
-        if self.calendar.at(self.now()) is None:return self._report('market_closed',cycle=cycle)
+        session=self.calendar.at(self.now())
+        if session is None:
+            try:self._review_cursor(opening=False)
+            except Exception:return self._report('review_cursor_unavailable',cycle=cycle)
+            return self._report('market_closed',cycle=cycle)
         if control.halt_orders:return self._report('orders_halted',cycle=cycle)
         closing=self._account_risk_close(cycle,control)
         if closing is not None:return closing
         if close_recheck:return self._report('risk_veto',reasons=('close_account_recheck',),cycle=cycle)
         try:self.authorization.verify(policy=self.policy,limits=self.limits,now=self.now())
         except Exception:return self._report('trial_complete',cycle=cycle)
-        try:source=self.sources.bridge.latest_review(self.sources.model_archive,source_archive=self.sources.quant_archive)
-        except Exception:return self._report('waiting_for_model',cycle=cycle)
+        try:source,review,batch=self._next_review(opening=True,cycle=cycle)
+        except PilotError as error:
+            status=str(error)
+            if status not in REVIEW_FAILURE_STATUSES:
+                status='review_queue_unavailable'
+            return self._report(status,cycle=cycle)
+        except Exception:
+            return self._report('review_queue_unavailable',cycle=cycle)
+        if source is None:return self._report('waiting_for_model',cycle=cycle)
         proof=source.read()
         q=proof['quant']['record'];symbol=q['symbol'];model=proof['model']['record']
         now=self.now().timestamp()
         if (model['historical'] is not False or model['input_current_at_review'] is not True
                 or not q['generated_at'] <= model['generated_at'] <= now
                 or not 0 <= now - q['bar_ends_at'] <= 1020):
-            return self._report('waiting_for_model',reasons=('model_input_stale',),cycle=cycle)
+            failed=self._advance_verified_review(review,batch)
+            if failed is not None:return self._report(failed,cycle=cycle)
+            return self._report('expired',symbol=symbol,reasons=('model_input_stale',),cycle=cycle)
         if strategy_digest(source)!=self.policy.policy.strategy_sha256:
-            return self._report('strategy_changed',symbol=symbol,cycle=cycle)
+            failed=self._advance_verified_review(review,batch)
+            if failed is not None:return self._report(failed,cycle=cycle)
+            return self._report('risk_veto',symbol=symbol,reasons=('strategy_changed',),cycle=cycle)
         action=model['receipt']['action']
         records=self.ledger.all_orders()
         groups=project_groups(records)
         owned=[g for g in groups.values() if g.symbol==symbol and g.remaining_quantity>0 and g.parent_terminal]
         closing=bool(owned) and action=='sell' and q['exit_candidate']
         if not closing and (action!='buy' or not q['entry_candidate']):
+            failed=self._advance_verified_review(review,batch)
+            if failed is not None:return self._report(failed,cycle=cycle)
             return self._report('observing_signal',symbol=symbol,action='hold' if owned else 'wait',cycle=cycle)
         symbols={p.symbol for p in self.book.snapshot().account.positions}|{symbol}
         symbols|={r['intent']['symbol'] for r in records if r['state'] in ACTIVE}
@@ -310,14 +478,20 @@ class PilotCoordinator:
                     controls=self.controls,control_snapshot=control,limits=self.limits,calendar=self.calendar,
                     book=self.book,baselines=self.baselines,sources=self.sources)
                 return self._report('close_requested',symbol=symbol,action='sell',cycle=None)
+            failed=self._advance_verified_review(review,batch)
+            if failed is not None:return self._report(failed,cycle=cycle)
             return self._report('risk_veto',symbol=symbol,reasons=outcome['vetoes'],cycle=cycle)
         now=self.now();day=now.astimezone(ZoneInfo('America/New_York')).date()
         entries=[r for r in self.ledger.all_orders() if r.get('native_entry') is not None
             and utc_time(r['created_at']).astimezone(ZoneInfo('America/New_York')).date()==day]
         if len(entries)>=self.policy.policy.max_daily_entries:
+            failed=self._advance_verified_review(review,batch)
+            if failed is not None:return self._report(failed,cycle=cycle)
             return self._report('daily_entry_limit',symbol=symbol,cycle=cycle)
         identity=_hash(_json(['paper-pilot-entry-v1',symbol,q['bar_ends_at'],strategy_digest(source)]))
         if any(r['intent_id']==identity for r in self.ledger.all_orders()):
+            failed=self._advance_verified_review(review,batch)
+            if failed is not None:return self._report(failed,cycle=cycle)
             return self._report('signal_already_processed',symbol=symbol,cycle=cycle)
         ask=Decimal(str(raw[symbol].ask));tick=Decimal('.01') if ask>=1 else Decimal('.0001')
         # $750 target within $1,000 hard per-symbol/order cap; whole shares,
@@ -325,13 +499,19 @@ class PilotCoordinator:
         price=ask.quantize(tick,rounding=ROUND_DOWN)
         stop=(price*Decimal('.98')).quantize(tick,rounding=ROUND_DOWN)
         qty=int(Decimal('750')/price)
-        if qty<1 or stop<=0:return self._report('whole_share_budget',symbol=symbol,cycle=cycle)
+        if qty<1 or stop<=0:
+            failed=self._advance_verified_review(review,batch)
+            if failed is not None:return self._report(failed,cycle=cycle)
+            return self._report('whole_share_budget',symbol=symbol,cycle=cycle)
         intent=OrderIntent(identity,symbol,'buy',qty,price,stop,now+timedelta(seconds=20))
         frame=capture_decision(source=source,prepared=view,intent=intent,policy=self.policy,controls=control,
             limits=self.limits,calendar=self.calendar,now=now,requested_action='buy',authorization_sha256=self.authorization.digest)
         decision=self.decisions.append(frame,sources=self.sources,ledger=self.ledger)
         outcome=decision.read()['outcome']
-        if outcome['action']!='buy':return self._report('risk_veto',symbol=symbol,reasons=outcome['vetoes'],cycle=cycle)
+        if outcome['action']!='buy':
+            failed=self._advance_verified_review(review,batch)
+            if failed is not None:return self._report(failed,cycle=cycle)
+            return self._report('risk_veto',symbol=symbol,reasons=outcome['vetoes'],cycle=cycle)
         admit_entry(self.ledger,intent,decision=decision,sources=self._sources(view,cycle,control),now=self.now(),time_in_force='gtc')
         # Admission changes reservations: reread actual account/ledger/quotes
         # before the independent one-shot sender claims and rechecks again.
@@ -340,19 +520,39 @@ class PilotCoordinator:
             control_snapshot=control,market_price_usd=str(raw[symbol].price),market_at=raw[symbol].trade_at,
             entry_sources=self._sources(view,cycle,control))
         self.decisions.observe_order(decision.sequence,ledger=self.ledger)
-        return self._report('entry_submitted' if row is not None else 'entry_not_sent',symbol=symbol,action='buy' if row else 'wait')
+        if row is not None:
+            return self._report('entry_submitted',symbol=symbol,action='buy')
+        failed=self._advance_verified_review(review,batch)
+        if failed is not None:return self._report(failed,cycle=cycle)
+        return self._report('entry_not_sent',symbol=symbol,cycle=cycle)
 
     def _account_risk_close(self,cycle,control):
-        baseline=self.baselines.replay();equity=self.book.snapshot().account.equity_usd
-        if (baseline.day_start_equity_usd-equity<self.limits.max_daily_loss_usd
-                and baseline.high_water_equity_usd-equity<self.limits.max_drawdown_usd):return None
+        baseline=self.baselines.replay();account=self.book.snapshot().account
+        marked_equity=account.equity_usd
+        marked_trigger=account_loss_trigger(day_start_equity_usd=baseline.day_start_equity_usd,
+            high_water_equity_usd=baseline.high_water_equity_usd,equity=marked_equity,limits=self.limits)
+        # Pause immediately when broker marks already cross a hard limit. Missing
+        # exit quotes may prevent the close request, but must not re-enable entries.
+        if marked_trigger and not control.pause_entries:
+            control=self.controls.update(expected_revision=control.revision,pause_entries=True,
+                halt_orders=False,reason='fault_review',now=self.now())
+        positions=account.positions
+        quotes=self._closing_quotes({p.symbol for p in positions}) if positions else ()
+        quote_by_symbol={q.symbol:q for q in quotes}
+        with localcontext() as ctx:
+            ctx.prec=40
+            liquidation_equity=account.cash_usd+sum((p.quantity*min(p.reference_price_usd,quote_by_symbol[p.symbol].bid)
+                for p in positions),Decimal(0))
+            risk_equity=min(marked_equity,liquidation_equity)
+            triggered=account_loss_trigger(day_start_equity_usd=baseline.day_start_equity_usd,
+                high_water_equity_usd=baseline.high_water_equity_usd,equity=risk_equity,limits=self.limits)
+        if not triggered:return None
         if not control.pause_entries:
             control=self.controls.update(expected_revision=control.revision,pause_entries=True,
                 halt_orders=False,reason='fault_review',now=self.now())
         groups=project_groups(self.ledger.all_orders())
         targets=[g for g in groups.values() if g.parent_terminal and g.remaining_quantity>0]
         if not targets:return self._report('account_loss_limit',cycle=cycle)
-        quotes=self._closing_quotes(self._position_quote_symbols())
         target=sorted(targets,key=lambda g:g.symbol)[0]
         view=self._view(cycle,quotes,target.symbol,control)
         plan=prepare_close(ledger=self.ledger,prepared=view,family_id=target.family_id,

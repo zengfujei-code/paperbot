@@ -14,7 +14,7 @@ from unittest.mock import patch
 import test_model_runner
 
 CORE=('__init__','alpaca','data','scanner','audit','runner','risk','monitor',
-      'quant','research','backtest','shadow','llm','model_runner')
+      'quant','research','backtest','shadow','position_watch','llm','model_runner')
 
 
 class ReplayBridgeTests(unittest.TestCase):

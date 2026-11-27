@@ -10,7 +10,7 @@ Group=paperbot-us
 WorkingDirectory=/opt/ai-papertrade/us-model/current/us
 EnvironmentFile=/opt/ai-papertrade/secrets/deepseek.env
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/usr/bin/python3 -B -m paperbot_us.model_runner --source-archive /var/lib/paperbot-us-shadow/decisions.sqlite --archive /var/lib/paperbot-us-model/model.sqlite --publish /opt/ai-papertrade/paperbot/runtime/us/model.json
+ExecStart=/usr/bin/python3 -B -m paperbot_us.model_runner --source-archive /var/lib/paperbot-us-shadow/decisions.sqlite --archive /var/lib/paperbot-us-model/model.sqlite --publish /opt/ai-papertrade/paperbot/runtime/us/model.json --positions-snapshot /opt/ai-papertrade/paperbot/runtime/us/pilot.json
 TimeoutStartSec=60
 TimeoutStopSec=5
 KillMode=control-group

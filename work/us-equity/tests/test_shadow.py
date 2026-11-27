@@ -38,9 +38,16 @@ class ShadowTests(unittest.TestCase):
         return [Bar(symbol,start+timedelta(minutes=15*i),self.now,100,105,95,
             100+i*.1+(-.25 if i%3==0 else 0),200 if i==count-1 else 100) for i in range(count)]
 
-    def run_once(self):
+    def run_once(self,**inputs):
         return self.m.analyze_once(client=self.client,scan_archive=self.scan.path,
-            archive=self.root/'decisions.sqlite',publish=self.root/'analysis.json',clock=lambda:self.now)
+            archive=self.root/'decisions.sqlite',publish=self.root/'analysis.json',clock=lambda:self.now,**inputs)
+
+    def positions_snapshot(self,symbol,age=0):
+        path=self.root/'positions.json'
+        path.write_text(json.dumps(dict(schema=1,mode='paper',phase='experimental_pilot',
+            generated_at=self.now.timestamp()-age,live_authorized=False,formal_strategy_accepted=False,
+            accounting_ok=True,positions_count=1,holdings=[dict(symbol=symbol,quantity=42)])),encoding='utf-8')
+        return path
 
     def append_scan(self, symbols, *, quote=True):
         universe = UniverseSnapshot(tuple(Asset(s,s,'NASDAQ',True) for s in symbols),self.now,0)
@@ -50,6 +57,27 @@ class ShadowTests(unittest.TestCase):
                                   as_of=self.now,policy=ScanPolicy())
         self.scan.append(record,full_universe=universe)
         return record['run_id']
+
+    def test_held_symbol_is_analyzed_even_when_absent_from_scan_candidates(self):
+        result=self.run_once(positions_snapshot=self.positions_snapshot('TIMB'))
+        self.assertEqual([row['symbol'] for row in result['decisions']],['TIMB','AAPL','MSFT','SPY'])
+        self.assertEqual(result['decisions'][0]['reason'],'rules_evaluated')
+        with closing(sqlite3.connect(self.root/'decisions.sqlite')) as db:
+            rows=[json.loads(raw) for (raw,) in db.execute('SELECT payload FROM observations')]
+        held=next(row for row in rows if row.get('symbol')=='TIMB' and row['kind']=='decision')
+        self.assertEqual(held['scan_run_id'],self.m._identity('held-analysis-v1','TIMB'))
+
+    def test_held_symbols_remain_visible_when_scan_selection_is_unavailable(self):
+        with patch.object(self.m,'recent_scan_selection',side_effect=ValueError('scan unavailable')):
+            result=self.run_once(positions_snapshot=self.positions_snapshot('TIMB'))
+        self.assertEqual([row['symbol'] for row in result['decisions']],['TIMB'])
+        self.assertEqual(result['status'],'analyzing')
+
+    def test_stale_or_partial_position_snapshot_fails_before_network_analysis(self):
+        result=self.run_once(positions_snapshot=self.positions_snapshot('TIMB',age=1021))
+        self.assertEqual(result['status'],'unavailable')
+        self.assertEqual(result['decisions'],[])
+        self.assertEqual(self.client.calls,0)
 
     def test_recent_batches_are_combined_with_a_limit_and_per_symbol_provenance(self):
         self.now += timedelta(seconds=25)

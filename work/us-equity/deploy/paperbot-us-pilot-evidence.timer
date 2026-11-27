@@ -2,10 +2,8 @@
 Description=Schedule verified 30-day paper account evidence
 
 [Timer]
-OnCalendar=Mon..Fri 2026-11-12..23 17:05:00 America/New_York
-OnCalendar=Mon..Fri 2026-11-12..23 17:20:00 America/New_York
-OnCalendar=2026-11-24 13:50:00 UTC
-OnCalendar=2026-11-24 14:10:00 UTC
+OnCalendar=Mon..Fri *-*-* 22:05:00 UTC
+OnCalendar=2026-12-27 17:55:00 UTC
 AccuracySec=1s
 Persistent=true
 

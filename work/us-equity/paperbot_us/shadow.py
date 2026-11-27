@@ -15,6 +15,7 @@ from .audit import ScanArchive,replay
 from .backtest import ReferencePolicy,policy_record
 from .data import Bar,Calendar,Session,utc_time
 from .monitor import ObservationArchive,_publish
+from .position_watch import held_symbols
 from .quant import PRIOR_SESSION_FORMULA,live_indicators
 from .runner import _exclusive
 
@@ -34,7 +35,7 @@ def _json(value):
 
 def _version():
     digest=hashlib.sha256()
-    for name in ('shadow.py','quant.py','backtest.py','research.py','risk.py','data.py','alpaca.py','audit.py','scanner.py','runner.py','monitor.py'):
+    for name in ('shadow.py','quant.py','backtest.py','research.py','risk.py','data.py','alpaca.py','audit.py','scanner.py','runner.py','monitor.py','position_watch.py'):
         digest.update(name.encode()+b'\0'+Path(__file__).with_name(name).read_bytes()+b'\0')
     return digest.hexdigest()
 
@@ -116,7 +117,8 @@ def recent_scan_selection(scan_archive, now, *, aggressive_research=False):
     return {row['symbol']: run_id for row, run_id in candidates[:limit]}
 
 
-def analyze_once(*,client,scan_archive,archive,publish,clock=None,prior_sessions=False,aggressive_research=False):
+def analyze_once(*,client,scan_archive,archive,publish,clock=None,prior_sessions=False,aggressive_research=False,
+                 positions_snapshot=None):
     clock=clock or (lambda:datetime.now(timezone.utc));now=utc_time(clock())
     result=dict(schema=1,mode='paper',phase='shadow',execution_enabled=False,model_status='not_configured',
         generated_at=now.timestamp(),analysis_started_at=None,status='unavailable',decisions=[],audit_sha256=None)
@@ -130,7 +132,17 @@ def analyze_once(*,client,scan_archive,archive,publish,clock=None,prior_sessions
             policy=AGGRESSIVE_RESEARCH_POLICY if aggressive_research else ReferencePolicy()
             first_day=day-timedelta(days=10) if prior_sessions else day
             calendar=client.calendar(first_day.isoformat(),day.isoformat());now=utc_time(clock());session=calendar.at(now)
-            selection=recent_scan_selection(scan_archive,now,aggressive_research=aggressive_research) if session is not None else {}
+            held=held_symbols(positions_snapshot,now) if session is not None else ()
+            if session is not None:
+                try:
+                    scan_selection=recent_scan_selection(scan_archive,now,aggressive_research=aggressive_research)
+                except Exception:
+                    if not held:raise
+                    scan_selection={}
+                selection={symbol:_identity('held-analysis-v1',symbol) for symbol in held}
+                for symbol,run_id in scan_selection.items():selection.setdefault(symbol,run_id)
+            else:
+                selection={}
             bucket=int(now.timestamp()//900)
             heartbeat_id=_identity('cycle',code,day.isoformat(),bucket,'open' if session else 'closed',prior_sessions,aggressive_research)
             pulse=_find(journal,heartbeat_id)
@@ -196,12 +208,14 @@ def analyze_once(*,client,scan_archive,archive,publish,clock=None,prior_sessions
 def main():
     parser=argparse.ArgumentParser(description='GET-only continuous quantitative shadow analysis')
     for name in ('archive','scan-archive','publish'): parser.add_argument('--'+name,required=True)
+    parser.add_argument('--positions-snapshot',type=Path)
     parser.add_argument('--prior-sessions',action='store_true',help='use prior regular-session bars for warm-up')
     parser.add_argument('--aggressive-research',action='store_true',help='use the wider, more sensitive shadow-only policy')
     args=parser.parse_args()
     try:
         result=analyze_once(client=AlpacaDataClient.from_environment(),scan_archive=args.scan_archive,
-            archive=args.archive,publish=args.publish,prior_sessions=args.prior_sessions,aggressive_research=args.aggressive_research)
+            archive=args.archive,publish=args.publish,prior_sessions=args.prior_sessions,
+            aggressive_research=args.aggressive_research,positions_snapshot=args.positions_snapshot)
         print(json.dumps(dict(status=result['status'],phase='shadow',orders_submitted=0)),flush=True)
         return int(result['status']=='unavailable')
     except Exception:

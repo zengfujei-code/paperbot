@@ -13,6 +13,7 @@ from .alpaca import decode_json
 from .data import Calendar,Session,utc_time
 from .llm import DeepSeekClient,PROMPT_VERSION,request_for,validate_receipt
 from .monitor import ObservationArchive,_publish
+from .position_watch import held_symbols
 from .runner import _exclusive
 from .shadow import MAX_ANALYSIS_SYMBOLS,replay_decision,_version as quant_version
 
@@ -111,7 +112,7 @@ def _history(journal,now):
     return attempts,reviews
 
 
-def assistance_once(*,client,source_archive,archive,publish,clock=None,historical=False):
+def assistance_once(*,client,source_archive,archive,publish,clock=None,historical=False,positions_snapshot=None):
     clock=clock or (lambda:datetime.now(timezone.utc));now=utc_time(clock())
     result=dict(schema=1,mode='paper',phase='model_assistance',execution_enabled=False,
         generated_at=now.timestamp(),status='unavailable',decisions=[],attempts_today=0,daily_limit=DAILY_LIMIT,
@@ -127,6 +128,9 @@ def assistance_once(*,client,source_archive,archive,publish,clock=None,historica
                     and 0<=now.timestamp()-pulse['generated_at']<=1020
                     and pulse['status'] in ('analyzing','market_closed')):
                 market_known=True;market_open=pulse['status']=='analyzing'
+            if positions_snapshot is not None and not historical and (market_open or not market_known):
+                held=set(held_symbols(positions_snapshot,now))
+                rows.sort(key=lambda row:row['symbol'] not in held)
             for row in rows:
                 if row['reason']!='rules_evaluated' or row['symbol'] in seen: continue
                 raw=row['calendar'];sessions=[Session(date.fromisoformat(s['day']),s['opens'],s['closes']) for s in raw['sessions']]
@@ -201,10 +205,12 @@ def main():
     parser=argparse.ArgumentParser(description='Bounded DeepSeek assistance; no broker capability')
     for name in ('archive','source-archive','publish'): parser.add_argument('--'+name,required=True)
     parser.add_argument('--historical-once',action='store_true')
+    parser.add_argument('--positions-snapshot',type=Path)
     args=parser.parse_args()
     try:
         result=assistance_once(client=DeepSeekClient.from_environment(),source_archive=args.source_archive,
-            archive=args.archive,publish=args.publish,historical=args.historical_once)
+            archive=args.archive,publish=args.publish,historical=args.historical_once,
+            positions_snapshot=args.positions_snapshot)
         print(json.dumps(dict(status=result['status'],orders_submitted=0,attempts_today=result['attempts_today'])),flush=True)
         return int(result['status'] in ('unavailable','model_unavailable'))
     except Exception:

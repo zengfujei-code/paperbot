@@ -27,6 +27,7 @@ from .orders import OrderLedger,_json
 from .pilot import PilotAuthorization,PilotCoordinator
 from .repair_decisions import RepairDecisionJournal
 from .replay_bridge import PinnedRelease,ReplayBridge,regular_bytes,strict_json
+from .review_queue import ReviewCursorStore
 from .risk import RiskLimits
 from .risk_baselines import RiskBaselineStore
 
@@ -60,6 +61,7 @@ def build(value):
     reconciler=NativePaperReconciler(broker=broker,ledger=ledger,book=book,journal=state/'reconciliation.sqlite',calendar=calendar)
     policy=PolicyFile(value['policy'],value['policy_sha256']).read()
     approval=PilotAuthorization(value['authorization'],value['authorization_sha256'])
+    review_cursor=ReviewCursorStore(state/'model-review-cursor.sqlite')
     return locals()
 
 
@@ -89,6 +91,8 @@ def initialize(value):
 def _next_check_delay(status, *, calendar, started_at, finished_at, cycle_seconds, account_seconds=None,
                       reasons=()):
     session = calendar.at(finished_at)
+    if 'review_backlog' in reasons:
+        return 5
     if status in ('entry_submitted','close_requested','close_recovery','protection_repair_dispatched'):
         return 5
     # A temporarily missing receipt should be rechecked soon. Each retry still
@@ -127,7 +131,7 @@ def once(value):
     def continuity():return gate.verify(book=d['book'],ledger=d['ledger'],baselines=d['baselines'],
         decisions=d['decisions'],now=datetime.now(timezone.utc))
     coordinator=PilotCoordinator(**{k:d[k] for k in ('broker','ledger','book','baselines','controls',
-        'decisions','reconciler','policy','calendar','sources')},repair_decisions=d['repairs'],
+        'decisions','reconciler','policy','calendar','sources','review_cursor')},repair_decisions=d['repairs'],
         authorization=d['approval'],continuity=continuity,limits=RiskLimits(),snapshots=d['data'].snapshots,
         quote_reader=lambda symbols:read_exit_quotes(d['data'],symbols))
     result=coordinator.tick();_publish(value['publish'],result)
@@ -137,7 +141,10 @@ def once(value):
     delay=_next_check_delay(result['status'],calendar=d['calendar'],started_at=started_at,finished_at=now,
                             cycle_seconds=time.monotonic()-started,account_seconds=account_seconds,
                             reasons=result['reasons'])
-    return dict(status=result['status'],mode='paper',next_check_seconds=delay)
+    if coordinator.review_backlog:
+        delay=5
+    return dict(status=result['status'],mode='paper',next_check_seconds=delay,
+                review_backlog=coordinator.review_backlog)
 
 
 def supervise(args,value):
@@ -150,6 +157,7 @@ def supervise(args,value):
             output,errors=process.communicate(timeout=110)
             if process.returncode==0 and not errors and len(output)<8192:
                 r=strict_json(output);delay=r['next_check_seconds'];status=r['status']
+                if r.get('review_backlog') is True:delay=5
                 if type(delay) not in (int,float) or not 5<=delay<=900:raise ValueError('invalid schedule')
         except Exception:
             try:os.killpg(process.pid,signal.SIGKILL)

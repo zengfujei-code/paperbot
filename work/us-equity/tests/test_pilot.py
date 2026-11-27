@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib,importlib,json,unittest
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -68,6 +69,10 @@ class PilotScheduleTests(unittest.TestCase):
         self.assertEqual(self.delay('market_closed', self.close+timedelta(seconds=30), 32), 900)
         self.assertEqual(self.delay('entry_submitted', self.close+timedelta(seconds=30), 32), 5)
 
+    def test_review_backlog_gets_a_five_second_followup(self):
+        self.assertEqual(self.delay('observing_signal', self.open + timedelta(minutes=5), 8,
+                                    reasons=('review_backlog',)), 5)
+
 
 class PilotTests(unittest.TestCase):
     def setUp(self):
@@ -75,6 +80,7 @@ class PilotTests(unittest.TestCase):
         self.f=test_native_admission.NativeAdmissionTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
         self.root=self.f.d.root;self.now=self.f.n.now
         self.path=self.root/'pilot.json'
+        self.cursor=self.m.ReviewCursorStore(self.root/'review-cursor.sqlite')
         self.value=dict(schema=1,kind='experimental_paper_pilot',mode='paper',capital_usd=10000,
             approved_at=self.now.isoformat(),expires_at=(self.now+timedelta(days=30)).isoformat(),
             strategy_sha256=self.f.policy.policy.strategy_sha256,
@@ -87,6 +93,77 @@ class PilotTests(unittest.TestCase):
         self.digest=hashlib.sha256(self.path.read_bytes()).hexdigest()
         self.policy=replace(self.f.policy,policy=replace(self.f.policy.policy,acceptance_sha256=self.digest))
         self.approval=self.m.PilotAuthorization(self.path,self.digest)
+
+    def review_cursor(self):
+        from paperbot_us.review_queue import model_review_head
+        head=model_review_head(self.f.d.sources.model_archive)
+        return self.cursor.initialize(head)
+
+    def pending_review_cursor(self):
+        """Expose the fixture's existing verified review exactly once."""
+        from paperbot_us.review_queue import ArchivePosition
+        return self.cursor.initialize(ArchivePosition(0,'0'*64))
+
+    def arm_review_cursor(self):
+        """Pin a new review after the cursor's already-consumed history."""
+        from paperbot_us.review_queue import model_review_head
+        before=model_review_head(self.f.d.sources.model_archive)
+        self.cursor.initialize(before)
+        self.append_review(self.f.source)
+        after=model_review_head(self.f.d.sources.model_archive)
+        self.assertGreater(after.sequence,before.sequence)
+        return self.cursor.read(current_head=after)
+
+    def append_review(self,proof,*,action=None,symbol=None,generated_at=None):
+        from paperbot_us import model_runner
+        value=proof.read();model=deepcopy(value['model']['record']);quant=deepcopy(value['quant']['record'])
+        if action is not None:
+            model['receipt']['action']=action
+            source=json.loads(model['request']['messages'][1]['content'])
+            source['entry_candidate']=action=='buy'
+            source['exit_candidate']=action=='sell'
+            if symbol is not None:source['symbol']=symbol
+            model['request']['messages'][1]['content']=_json(source)
+        elif symbol is not None:
+            source=json.loads(model['request']['messages'][1]['content']);source['symbol']=symbol
+            model['request']['messages'][1]['content']=_json(source)
+        model['generated_at']=generated_at if generated_at is not None else self.now.timestamp()
+        model['request_started_at']=model['generated_at']
+        # Production deduplicates by source bar; create a new source record with
+        # its own identity, while preserving the already verified features.
+        new_quant=deepcopy(quant)
+        new_quant.update(identity=hashlib.sha256(('fixture-quant-'+str(model['generated_at'])).encode()).hexdigest(),
+            generated_at=model['generated_at'],
+            entry_candidate=action=='buy' if action is not None else quant['entry_candidate'],
+            exit_candidate=action=='sell' if action is not None else quant['exit_candidate'])
+        quant_archive=self.m.ObservationArchive(self.f.d.sources.quant_archive)
+        saved_quant=quant_archive.append(new_quant)
+        quant['identity']=saved_quant['identity'];value['quant']['digest']=saved_quant['audit_sha256']
+        model['source_identity']=quant['identity'];model['source_sha256']=value['quant']['digest']
+        attempt=deepcopy(value['attempt']['record'])
+        # Reusing an archived attempt would create duplicate identities and is
+        # correctly refused by the original verifier. Build a distinct attempt
+        # while retaining the source decision and production receipt schema.
+        model['attempt_identity']=hashlib.sha256(('fixture-attempt-'+new_quant['identity']).encode()).hexdigest()
+        attempt.update(identity=model['attempt_identity'],generated_at=model['request_started_at'],
+            request=model['request'],source_identity=model['source_identity'],
+            source_sha256=model['source_sha256'])
+        attempt.pop('request_started_at',None)
+        model['identity']=hashlib.sha256(('fixture-review-'+model['attempt_identity']).encode()).hexdigest()
+        source=json.loads(model['request']['messages'][1]['content'])
+        source['bar_ends_at']=new_quant['bar_ends_at']
+        source['features']={name:new_quant['features'][name] for name in (
+            'last_price_usd','sma_fast_usd','sma_slow_usd','rsi_sma','momentum_fraction',
+            'volatility_15m_fraction','volume_ratio')}
+        source['features'].update(interval_seconds=900,volatility_annualized=False,
+            formula_version=new_quant['features']['formula_version'])
+        source['entry_candidate']=new_quant['entry_candidate'];source['exit_candidate']=new_quant['exit_candidate']
+        model['request']['messages'][1]['content']=_json(source)
+        from paperbot_us.monitor import ObservationArchive
+        # A fixture review can be constructed only after its exact new attempt
+        # is committed; never use the old attempt identity or duplicate it.
+        archive=ObservationArchive(self.f.d.sources.model_archive)
+        archive.append(attempt);return archive.append(model)
 
     def test_explicit_pilot_is_separate_from_formal_strategy_acceptance(self):
         result=self.approval.verify(policy=self.policy,limits=self.f.limits,now=self.now)
@@ -130,15 +207,17 @@ class PilotTests(unittest.TestCase):
 
     def test_runtime_uses_real_native_admission_and_one_shot_gateway(self):
         p=self.f
+        cursor=self.pending_review_cursor()
         coordinator=self.m.PilotCoordinator(broker=p.n.broker,ledger=p.ledger,book=p.f.book,
             baselines=p.f.baselines,controls=p.d.controls,decisions=p.d.store,
             repair_decisions=None,reconciler=p.n.reconciler,policy=self.policy,authorization=self.approval,
             continuity=lambda:None,sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,
-            snapshots=lambda symbols:{},clock=lambda:self.now)
+            review_cursor=cursor,
+            snapshots=lambda symbols:{},quote_reader=lambda symbols:{
+                s:Quote(s,'150','150.1',self.now,self.now) for s in symbols},clock=lambda:self.now)
         # A missing provider quote must stop before reservation/network, while
         # the account observation still completes and explains the veto.
-        with patch.object(p.d.sources.bridge,'latest_review',return_value=p.source):
-            result=coordinator.tick()
+        result=coordinator.tick()
         self.assertEqual(result['status'],'inputs_unavailable')
         self.assertFalse(result['formal_strategy_accepted']);self.assertEqual(len(p.ledger.all_orders()),1)
 
@@ -150,6 +229,7 @@ class PilotTests(unittest.TestCase):
             controls=p.d.controls, decisions=p.d.store, repair_decisions=None,
             reconciler=p.n.reconciler, policy=self.policy, authorization=self.approval,
             continuity=lambda:None, sources=p.d.sources, calendar=p.f.calendar,
+            review_cursor=self.review_cursor(),
             limits=p.limits, snapshots=lambda symbols:self.fail('unexpected quote request'),
             clock=lambda:self.now)
         previous = p.f.baselines.replay()
@@ -182,6 +262,7 @@ class PilotTests(unittest.TestCase):
         coordinator=self.m.PilotCoordinator(broker=p.n.broker,ledger=p.ledger,book=p.f.book,
             baselines=p.f.baselines,controls=p.d.controls,decisions=p.d.store,repair_decisions=None,
             reconciler=p.n.reconciler,policy=self.policy,authorization=self.approval,continuity=broken,
+            review_cursor=self.review_cursor(),
             sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=lambda symbols:{},clock=lambda:self.now)
         with patch.object(p.n.broker,'_request',side_effect=lambda *a,**k:calls.append(a)):
             result=coordinator.tick()
@@ -209,7 +290,7 @@ class PilotTests(unittest.TestCase):
 
         first=len(p.n.calls)
         with patch.object(p.n.broker,'_transport',side_effect=transport), \
-                patch.object(p.d.sources.bridge,'latest_review') as evaluate:
+                patch.object(p.d.sources.bridge,'review') as evaluate:
             result=self.coordinator().tick()
         self.assertEqual(request_count,2)
         evaluate.assert_not_called()
@@ -275,12 +356,15 @@ class PilotTests(unittest.TestCase):
             return {s:SimpleNamespace(bid=150 if s=='AAPL' else 101.84,
                 ask=150.1 if s=='AAPL' else 101.85,price=150.05 if s=='AAPL' else 101.85,
                 quote_at=self.now,trade_at=self.now,received_at=self.now) for s in symbols}
+        review_cursor=self.pending_review_cursor()
         c=self.m.PilotCoordinator(broker=p.n.broker,ledger=p.ledger,book=p.f.book,
             baselines=p.f.baselines,controls=p.d.controls,decisions=p.d.store,repair_decisions=None,
             reconciler=p.n.reconciler,policy=self.policy,authorization=self.approval,continuity=lambda:None,
             sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=quotes,
-            quote_reader=lambda _:self.fail('entry requested close-only quotes'),clock=lambda:self.now)
-        with patch.object(p.d.sources.bridge,'latest_review',return_value=p.source):result=c.tick()
+            review_cursor=review_cursor,
+            quote_reader=lambda symbols:{s:Quote(s,'150','150.1',self.now,self.now) for s in symbols},
+            clock=lambda:self.now)
+        result=c.tick()
         self.assertEqual(result['status'],'entry_submitted',result)
         self.assertEqual(len(posts),1);self.assertEqual(posts[0]['order_class'],'oto')
         self.assertIn('stop_loss',posts[0]);self.assertFalse(result['live_authorized'])
@@ -293,7 +377,8 @@ class PilotTests(unittest.TestCase):
         c=self.m.PilotCoordinator(broker=p.n.broker,ledger=p.ledger,book=p.f.book,
             baselines=p.f.baselines,controls=p.d.controls,decisions=p.d.store,repair_decisions=None,
             reconciler=p.n.reconciler,policy=self.policy,authorization=self.approval,continuity=lambda:None,
-            sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=lambda s:{},clock=lambda:self.now)
+            sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=lambda s:{},
+            review_cursor=self.review_cursor(),clock=lambda:self.now)
         result=c._report('observing_signal',cycle=p.cycle)
         self.assertTrue(result['accounting_ok']);self.assertEqual(result['cash_usd'],9250)
         self.assertEqual(result['holdings'][0]['symbol'],'AAPL');self.assertEqual(result['holdings'][0]['quantity'],5)
@@ -301,11 +386,16 @@ class PilotTests(unittest.TestCase):
 
     def coordinator(self,snapshots=lambda symbols:{},**inputs):
         p=self.f
+        if inputs.get('quote_reader') is None:
+            fixture_quotes={q.symbol:q for q in p.quotes}
+            inputs['quote_reader']=lambda symbols:{s:fixture_quotes[s] for s in symbols}
+        if 'review_cursor' not in inputs:
+            inputs['review_cursor']=self.review_cursor()
         return self.m.PilotCoordinator(broker=p.n.broker,ledger=p.ledger,book=p.f.book,
             baselines=p.f.baselines,controls=p.d.controls,decisions=p.d.store,repair_decisions=None,
             reconciler=p.n.reconciler,policy=self.policy,authorization=self.approval,continuity=lambda:None,
-            sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=snapshots,clock=lambda:self.now,
-            **inputs)
+            sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=snapshots,
+            clock=lambda:self.now,**inputs)
 
     def test_expired_pilot_still_recovers_existing_orders_without_new_exposure(self):
         c=self.coordinator();self.now+=timedelta(days=31)
@@ -320,7 +410,7 @@ class PilotTests(unittest.TestCase):
             return {s:SimpleNamespace(bid=128,ask=128.01,quote_at=self.now,trade_at=self.now,
                 received_at=self.now,price=128) for s in symbols}
         c=self.coordinator(snapshots=quotes)
-        with patch.object(p.d.sources.bridge,'latest_review',side_effect=OSError('model missing')) as model:
+        with patch.object(p.d.sources.bridge,'review',side_effect=OSError('model missing')) as model:
             with patch('paperbot_us.pilot.NativeCloseGateway.request') as close:
                 result=c._tick_locked()
         self.assertEqual(result['status'],'close_requested');self.assertTrue(close.called)
@@ -360,21 +450,82 @@ class PilotTests(unittest.TestCase):
         stop = p.ledger.all_orders()[0]['native_stop']['stop']
         self.assertIn(stop['status'], ('new', 'accepted'))
 
+    def test_account_loss_exit_triggers_on_daily_loss_alone_at_the_limit(self):
+        p = self.f
+        p.n.positions[0].update(current_price='130',market_value='650')
+        p.n.account.update(equity='9900')
+        coordinator = self.coordinator(quote_reader=lambda symbols: {
+            s:Quote(s,'130','130.01',self.now,self.now) for s in symbols})
+        with patch('paperbot_us.pilot.NativeCloseGateway.request') as request:
+            result = coordinator.tick()
+        self.assertEqual(result['status'],'close_requested',result)
+        request.assert_called_once()
+
+    def test_account_loss_trigger_fires_on_drawdown_alone(self):
+        p=self.f
+        self.assertTrue(self.m.account_loss_trigger(day_start_equity_usd=Decimal('10000'),
+            high_water_equity_usd=Decimal('10500'),equity=Decimal('9990'),limits=p.limits))
+        self.assertFalse(self.m.account_loss_trigger(day_start_equity_usd=Decimal('10000'),
+            high_water_equity_usd=Decimal('10090'),equity=Decimal('9990'),limits=p.limits))
+
+    def test_account_loss_exit_uses_bid_liquidation_when_marks_are_below_limit(self):
+        p = self.f
+        p.n.positions[0].update(current_price='132',market_value='660')
+        p.n.account.update(equity='9910')
+        coordinator = self.coordinator(quote_reader=lambda symbols: {
+            s:Quote(s,'128','128.01',self.now,self.now) for s in symbols})
+        with patch('paperbot_us.pilot.NativeCloseGateway.request') as request:
+            result = coordinator.tick()
+        self.assertEqual(result['status'],'close_requested')
+        request.assert_called_once()
+
     def test_stale_model_review_waits_without_fetching_order_market_inputs(self):
         p = self.f
         proof = p.source.read()
         proof['quant']['record']['bar_ends_at'] = (self.now-timedelta(minutes=18)).timestamp()
         reads = []
+        cursor=self.pending_review_cursor()
         coordinator = self.coordinator(snapshots=lambda symbols:reads.append(symbols) or {})
-        with patch.object(p.d.sources.bridge, 'latest_review', return_value=SimpleNamespace(read=lambda:proof)):
+        coordinator.review_cursor=cursor
+        with patch.object(p.d.sources.bridge, 'review', return_value=SimpleNamespace(read=lambda:proof)):
             with patch('paperbot_us.pilot.NativePaperGateway.submit') as buy, \
                     patch('paperbot_us.pilot.NativeCloseGateway.request') as close:
                 result = coordinator.tick()
-        self.assertEqual(result['status'], 'waiting_for_model')
+        self.assertEqual(result['status'], 'expired')
         self.assertEqual(result['reasons'], ['model_input_stale'])
         self.assertEqual(reads, [])
         buy.assert_not_called()
         close.assert_not_called()
+
+    def test_review_priority_is_stable_within_each_action_class(self):
+        from paperbot_us.review_queue import ReviewReference
+        p=self.f
+        held=p.f.book.snapshot().account.positions[0].symbol
+        common=dict(generated_at=self.now.timestamp(),bar_ends_at=self.now.timestamp(),
+            input_current_at_review=True)
+        buy_early=ReviewReference(1,'1'*64,'buy','MSFT',entry_candidate=True,exit_candidate=False,**common)
+        buy_late=ReviewReference(2,'2'*64,'buy','SPY',entry_candidate=True,exit_candidate=False,**common)
+        sell_late=ReviewReference(3,'3'*64,'sell',held,entry_candidate=False,exit_candidate=True,**common)
+        hold=ReviewReference(4,'4'*64,'hold',held,entry_candidate=False,exit_candidate=False,**common)
+        cursor=self.pending_review_cursor()
+        c=self.coordinator(review_cursor=cursor)
+        self.assertEqual(c._review_priority((buy_early,buy_late,hold)),buy_early)
+        self.assertEqual(c._review_priority((buy_early,buy_late,sell_late,hold)),sell_late)
+
+    def test_advance_refuses_a_review_not_selected_from_the_bound_batch(self):
+        from paperbot_us.review_queue import ArchivePosition,ReviewBatch,ReviewReference
+        cursor=self.pending_review_cursor()
+        c=self.coordinator(review_cursor=cursor)
+        first=ReviewReference(1,'1'*64,'hold','MSFT',self.now.timestamp(),self.now.timestamp(),
+            False,False,True)
+        second=ReviewReference(2,'2'*64,'hold','SPY',self.now.timestamp(),self.now.timestamp(),
+            False,False,True)
+        batch=ReviewBatch(0,ArchivePosition(2,'2'*64),(first,second))
+        c.review_observation=dict(cursor_sequence=0,head_sequence=2,
+            review_sequence=first.sequence,review_digest=first.identity,backlog=True)
+        with self.assertRaises(self.m.PilotError):
+            c._advance_review(second,batch)
+        self.assertEqual(cursor.cursor_sequence,0)
 
     def test_protection_sender_not_sent_and_unknown_are_distinct_from_acknowledged(self):
         self.assertEqual(self.m.repair_status(SimpleNamespace(status='not_sent',request_sent=False)),

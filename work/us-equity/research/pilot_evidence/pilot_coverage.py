@@ -21,11 +21,12 @@ def unit_property(name):
     return subprocess.check_output(['systemctl', 'show', '--value', '-p', name, UNIT], text=True, timeout=5).strip()
 
 
-def audit():
+def pinned_authorization():
+    """Read the same live config and paper-only authorization used by the pilot."""
     pid = int(unit_property('MainPID'))
     release = Path(unit_property('WorkingDirectory')).resolve()
     assert release.is_relative_to(Path('/opt/ai-papertrade/us-pilot/releases'))
-    declared, = re.findall(r'argv\[\]=(.*?) ; ignore_errors=',unit_property('ExecStart'))
+    declared, = re.findall(r'argv\[\]=(.*?) ; ignore_errors=', unit_property('ExecStart'))
     argv = shlex.split(declared)
     assert 'paperbot_us.pilot_runner' in argv
     config_path = argv[argv.index('--config')+1]
@@ -36,23 +37,34 @@ def audit():
         assert running[running.index('--config')+1] == config_path
         assert running[running.index('--config-sha256')+1] == config_sha256
     sys.path.insert(0, str(release))
-    from paperbot_us.accountbook import AccountBook
     from paperbot_us.data import utc_time
     from paperbot_us.execution_policy import PolicyFile
-    from paperbot_us.orders import OrderLedger
     from paperbot_us.pilot import PilotAuthorization
     from paperbot_us.pilot_runner import configuration
     from paperbot_us.risk import RiskLimits
-    from paperbot_us.risk_baselines import RiskBaselineStore, _parse_calendar, _checkpoint_matches
 
     now = datetime.now(timezone.utc)
     config = configuration(config_path,config_sha256)
-    state = Path(config['state']).resolve()
-    assert state == Path('/var/lib/paperbot-us-pilot')
     policy = PolicyFile(config['policy'], config['policy_sha256']).read()
     approval = PilotAuthorization(config['authorization'], config['authorization_sha256']).verify(
         policy=policy, limits=RiskLimits(), now=now, allow_expired=True)
     start, end = (utc_time(approval[key]) for key in ('approved_at', 'expires_at'))
+    return dict(pid=pid,release=release,config_path=config_path,config_sha256=config_sha256,
+                config=config,policy=policy,approval=approval,start=start,end=end,now=now)
+
+
+def audit():
+    pinned = pinned_authorization()
+    pid, release, now = pinned['pid'], pinned['release'], pinned['now']
+    config, approval, start, end = pinned['config'], pinned['approval'], pinned['start'], pinned['end']
+    sys.path.insert(0, str(release))
+    from paperbot_us.accountbook import AccountBook
+    from paperbot_us.data import utc_time
+    from paperbot_us.orders import OrderLedger
+    from paperbot_us.risk_baselines import RiskBaselineStore, _parse_calendar, _checkpoint_matches
+
+    state = Path(config['state']).resolve()
+    assert state == Path('/var/lib/paperbot-us-pilot')
     cutoff = min(now, end)
     risk_store = RiskBaselineStore(state/'baselines.sqlite')
     risk = risk_store.replay()

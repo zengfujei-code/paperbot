@@ -25,9 +25,10 @@ class ModelRunnerTests(unittest.TestCase):
                     prompt_tokens=200,completion_tokens=30,total_tokens=230)
         self.client=Client()
 
-    def run_once(self,historical=False):
+    def run_once(self,historical=False,positions_snapshot=None):
         return self.m.assistance_once(client=self.client,source_archive=self.root/'decisions.sqlite',
-            archive=self.root/'model.sqlite',publish=self.root/'model.json',clock=lambda:self.now,historical=historical)
+            archive=self.root/'model.sqlite',publish=self.root/'model.json',clock=lambda:self.now,
+            historical=historical,positions_snapshot=positions_snapshot)
 
     def records(self):
         with closing(sqlite3.connect(self.root/'model.sqlite')) as db:
@@ -75,6 +76,24 @@ class ModelRunnerTests(unittest.TestCase):
         self.assertEqual(len(attempts),len(set(attempts)))
         self.assertEqual(first['decisions'][0]['reviewed_at'],second['decisions'][0]['reviewed_at'])
         self.assertEqual(first['audit_sha256'],second['audit_sha256'])
+
+    def test_held_symbol_is_prioritized_even_when_it_is_not_an_entry_candidate(self):
+        self.now+=timedelta(minutes=15);self.fixture.now=self.now
+        self.fixture.append_scan(('AAPL','MSFT','SPY'))
+        positions=self.fixture.positions_snapshot('TIMB')
+        analyzed=self.fixture.run_once(positions_snapshot=positions)
+        self.assertEqual(analyzed['decisions'][0]['symbol'],'TIMB')
+        result=self.run_once(positions_snapshot=positions)
+        self.assertEqual(result['status'],'reviewed')
+        request=json.loads(self.client.calls[0]['messages'][1]['content'])
+        self.assertEqual(request['symbol'],'TIMB')
+
+    def test_stale_position_snapshot_fails_closed_during_market_session(self):
+        self.now+=timedelta(minutes=15);self.fixture.now=self.now
+        positions=self.fixture.positions_snapshot('TIMB',age=1021)
+        result=self.run_once(positions_snapshot=positions)
+        self.assertEqual(result['status'],'unavailable')
+        self.assertEqual(self.client.calls,[])
 
     def test_audit_failure_before_network_blocks_billing_and_clears_projection(self):
         with patch.object(self.m.ObservationArchive,'append',side_effect=OSError('PRIVATE_DISK')):

@@ -9,12 +9,7 @@ from pathlib import Path
 import tempfile
 from zoneinfo import ZoneInfo
 
-from pilot_coverage import audit
-
-
-APPROVED = datetime.fromisoformat('2026-10-25T13:42:54.847069+00:00')
-EXPIRES = APPROVED+timedelta(days=30)
-FINAL_RUN = datetime.fromisoformat('2026-11-24T13:50:00+00:00')
+from pilot_coverage import audit, pinned_authorization
 
 
 def _require(value, reason):
@@ -22,12 +17,13 @@ def _require(value, reason):
         raise ValueError(reason)
 
 
-def _slot(now):
-    if now >= FINAL_RUN:
-        return 'authorization_end','authorization-end.json',FINAL_RUN
+def _slot(now, approved, expires):
+    if now >= expires:
+        return 'authorization_end','authorization-end.json',expires
     zone = ZoneInfo('America/New_York')
     day = now.astimezone(zone).date()
-    if not date(2026,11,12)<=day<=date(2026,11,23) or day.weekday()>=5:
+    first, last = approved.astimezone(zone).date(), expires.astimezone(zone).date()
+    if not first<=day<=last or day.weekday()>=5:
         return None
     due = datetime.combine(day,time(17,5),zone).astimezone(timezone.utc)
     if now >= due:
@@ -54,12 +50,12 @@ def _read_existing(path, kind, due):
     return dict(status='retained',kind=kind,report_sha256=value['sha256'])
 
 
-def _validate(evidence, now, due, kind):
+def _validate(evidence, now, due, kind, approved, expires):
     observed = datetime.fromisoformat(evidence['observed_at'])
     _require(evidence['mode']=='paper' and type(evidence['capital_usd']) is int and evidence['capital_usd']==10000
              and evidence['live_authorized'] is False and evidence['formal_strategy_accepted'] is False
-             and datetime.fromisoformat(evidence['approved_at'])==APPROVED
-             and datetime.fromisoformat(evidence['expires_at'])==EXPIRES
+             and datetime.fromisoformat(evidence['approved_at'])==approved
+             and datetime.fromisoformat(evidence['expires_at'])==expires
              and due<=observed<=now+timedelta(seconds=30)
              and evidence['authorization_elapsed'] is (kind=='authorization_end'),
              'paper_evidence_binding_mismatch')
@@ -71,9 +67,12 @@ def _validate(evidence, now, due, kind):
                 and not evidence['disputed_calendar_days'])
 
 
-def publish_due(directory, now, read_audit):
+def publish_due(directory, now, read_audit, *, approved, expires):
     _require(isinstance(now,datetime) and now.utcoffset() is not None,'aware_clock_required')
-    slot = _slot(now)
+    _require(isinstance(approved,datetime) and isinstance(expires,datetime)
+             and approved.utcoffset() is not None and expires.utcoffset() is not None
+             and approved<expires,'authorization_window_required')
+    slot = _slot(now, approved, expires)
     if slot is None:
         return dict(status='awaiting_window')
     kind,name,due = slot
@@ -84,7 +83,7 @@ def publish_due(directory, now, read_audit):
         return _read_existing(path,kind,due)
 
     evidence = read_audit(now)
-    complete = _validate(evidence,now,due,kind)
+    complete = _validate(evidence,now,due,kind,approved,expires)
     body = dict(schema=1,kind=kind,scheduled_at=due.isoformat(),session_coverage_complete=complete,
                 evidence=evidence)
     report_sha = _digest(body)
@@ -125,7 +124,9 @@ def main():
                           completed_sessions=evidence['completed_verified_calendar_sessions'],
                           reconciliation=evidence['latest_account']['reconciled'])
         else:
-            result = publish_due(args.output,now,lambda _:audit())
+            pinned = pinned_authorization()
+            result = publish_due(args.output,now,lambda _:audit(),
+                                 approved=pinned['start'],expires=pinned['end'])
     except Exception as error:
         print(json.dumps(dict(status='audit_unavailable',error_type=type(error).__name__)),flush=True)
         return 1
