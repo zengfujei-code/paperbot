@@ -38,6 +38,23 @@ def _version():
     return digest.hexdigest()
 
 
+def _pinned_bridge(path):
+    try:
+        from .replay_bridge import PinnedRelease,ReplayBridge,regular_bytes,strict_json
+        value=strict_json(regular_bytes(Path(path).absolute(),32768))
+        if set(value)!={'root','manifest','manifest_sha256'}:
+            raise ValueError('pinned source fields')
+        manifest_raw=regular_bytes(Path(value['manifest']).absolute(),32768)
+        if hashlib.sha256(manifest_raw).hexdigest()!=value['manifest_sha256']:
+            raise ValueError('pinned manifest changed')
+        manifest=strict_json(manifest_raw)
+        if (set(manifest)!={'schema','package_sha256','files'} or manifest['schema']!=1):
+            raise ValueError('pinned manifest contract')
+        return ReplayBridge(PinnedRelease(value['root'],files=manifest['files'],
+            package_sha256=manifest['package_sha256']))
+    except Exception: raise ValueError('pinned source unavailable') from None
+
+
 def _source_rows(path):
     archive=ObservationArchive(path);archive.verify()
     with closing(sqlite3.connect(archive.path.as_uri()+'?mode=ro',uri=True,timeout=10)) as db:
@@ -221,11 +238,13 @@ def main():
     for name in ('archive','source-archive','publish'): parser.add_argument('--'+name,required=True)
     parser.add_argument('--historical-once',action='store_true')
     parser.add_argument('--positions-snapshot',type=Path)
+    parser.add_argument('--pinned-source',type=Path)
     args=parser.parse_args()
     try:
+        bridge=_pinned_bridge(args.pinned_source) if args.pinned_source is not None else None
         result=assistance_once(client=DeepSeekClient.from_environment(),source_archive=args.source_archive,
             archive=args.archive,publish=args.publish,historical=args.historical_once,
-            positions_snapshot=args.positions_snapshot)
+            positions_snapshot=args.positions_snapshot,pinned_bridge=bridge)
         print(json.dumps(dict(status=result['status'],orders_submitted=0,attempts_today=result['attempts_today'])),flush=True)
         return int(result['status'] in ('unavailable','model_unavailable'))
     except Exception:
