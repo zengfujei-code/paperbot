@@ -237,6 +237,8 @@ class PilotTests(unittest.TestCase):
         result = coordinator.tick()
         self.assertEqual(result['status'],'reconciliation_pending')
         self.assertEqual(result['reasons'],['native_protection_out_of_session_exposure'])
+        self.assertTrue(result['execution_authorized'])
+        self.assertFalse(result['execution_enabled'])
         self.assertTrue(result['accounting_ok'])
         self.assertEqual(coordinator.account_received_at,p.f.book.snapshot().account.received_at)
         current = p.f.baselines.replay()

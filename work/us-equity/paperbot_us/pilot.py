@@ -168,9 +168,17 @@ class PilotCoordinator:
             c=self.controls.read(now=now);report.update(entries_paused=c.pause_entries,orders_halted=c.halt_orders)
             approval=self.authorization.verify(policy=self.policy,limits=self.limits,now=now,allow_expired=True)
             report['started_at']=utc_time(approval['approved_at']).timestamp()
-            report['execution_enabled']=now<utc_time(approval['expires_at']) and not c.halt_orders and status not in (
+            authorized=now<utc_time(approval['expires_at']) and not c.halt_orders and status not in (
                 'continuity_unavailable','authorization_unavailable','cycle_unavailable','strategy_changed',
                 *REVIEW_FAILURE_STATUSES)
+            # This public field means the current cycle may enter new orders.
+            # An expired authorization remains referenced only for managing
+            # existing exits; it never enables a new entry.
+            report['execution_enabled']=authorized and status not in (
+                'market_closed','waiting_for_model','observing_signal','daily_entry_limit',
+                'reconciliation_pending','inputs_unavailable','trial_complete','orders_halted',
+                'entry_not_sent','risk_veto','signal_already_processed','whole_share_budget')
+            report['execution_authorized']=authorized
             if cycle is not None:
                 book=self.book.snapshot()
                 if (book.receipt==cycle.book_receipt and book.receipt.result.reconciled
