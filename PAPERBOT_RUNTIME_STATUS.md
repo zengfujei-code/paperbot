@@ -14,7 +14,8 @@ Last verified: 2026-11-28 Asia/Shanghai
 | Public status | `http://47.119.129.255/us` |
 | Public API | `http://47.119.129.255/api/us/status` |
 
-The source commit is `ab282cd`. The latest pilot archive SHA256 is
+The runtime source commit is `ab282cd`, and the status document is commit
+`5791d96`. The pilot archive SHA256 is
 `3c9f901adccfcb34a78c4f0eac22fc6f3c8e6ef426ddf6627912c6f3ab05ff9b`.
 The pinned source manifest SHA256 is
 `bdaa08e940b8c12e6023b9658f4e14d3f89216de114ed5c4dbbeb56b09000700`.
