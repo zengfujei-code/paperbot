@@ -6,17 +6,19 @@ Last verified: 2026-11-28 Asia/Shanghai
 
 | Component | Release or fixed source |
 |---|---|
-| Pilot runtime | `/opt/ai-papertrade/us-pilot/releases/pilot-runtime-ab282cd` |
-| Shadow, model, and pilot runtime | `/opt/ai-papertrade/us-pilot/releases/pilot-runtime-ab282cd` |
+| Pilot runtime | `/opt/ai-papertrade/us-pilot/releases/pilot-runtime-275ee27` |
+| Observer runtime | `/opt/ai-papertrade/us-pilot/releases/pilot-runtime-275ee27` |
+| Shadow and model runtime | `/opt/ai-papertrade/us-pilot/releases/pilot-runtime-ab282cd` |
 | Pinned source | `/opt/ai-papertrade/us-monitor/releases/pinned-source-192dd63` |
 | Pilot configuration | `/opt/ai-papertrade/us-pilot/config-20261128-aligned-192dd63.json` |
 | Pilot config SHA256 | `d7ba51b21eadee01188b4533221a0c4088c99136f914a89db91491a9be49c0a1` |
 | Public status | `http://47.119.129.255/us` |
 | Public API | `http://47.119.129.255/api/us/status` |
 
-The runtime source commit is `ab282cd`, and the status document is commit
-`5791d96`. The pilot archive SHA256 is
-`3c9f901adccfcb34a78c4f0eac22fc6f3c8e6ef426ddf6627912c6f3ab05ff9b`.
+The pilot source includes commits `275ee27` and `09228e2`; the latter adds the
+exact current risk-baseline fingerprint to the replay allowlist. The deployed
+public dashboard source is commit `ae59df3`. The runtime archive SHA256 is
+`2cbf9e6968a18772f9a76e6e3cd38f3f125ce3f87049091a6f97c72681c3a4a6`.
 The pinned source manifest SHA256 is
 `bdaa08e940b8c12e6023b9658f4e14d3f89216de114ed5c4dbbeb56b09000700`.
 
@@ -28,9 +30,12 @@ The pinned source manifest SHA256 is
   public dashboard, personal dashboard, and personal quote services are active.
 - DeepSeek limits are 500 attempts per day and 60 per hour.
 - Existing quant and model records replay under the pinned source.
-- Windows and Linux full test suites pass 757 tests.
+- Windows full suite passes 760 tests.
+- The server suite for `275ee27` passes 759 tests; the added exact-baseline
+  regression passes separately after deployment.
 - The public API exposes no account identifiers, order identifiers, API keys,
   secrets, tokens, or passwords.
+- The public API explicitly reports `live_authorized=false`.
 
 At the last account check:
 
@@ -43,6 +48,12 @@ At the last account check:
 The protective stop remains pending until the market reaches its trigger. A
 long-lived pending GTC stop is expected while the reference price is above
 USD 17.35.
+
+The public page and API expose this position, the protective order, and the
+latest three DeepSeek reviews. An independent observer refreshes the account
+every 30 seconds. The page may validate the pilot's last verified holdings with
+a newer reconciled observer snapshot only when the holdings and financial
+values match exactly; stale or unreconciled observations remain fail-closed.
 
 ## Market-session behavior
 
@@ -60,10 +71,12 @@ sell stop.
 
 ## Rollback
 
-The preceding known-good pilot runtime is
-`/opt/ai-papertrade/us-pilot/releases/pilot-runtime-192dd63`. The preceding
-systemd backup recorded on the server is
-`/root/paperbot-pilot-backup-20261128T*` where available.
+The preceding account-projection runtime is
+`/opt/ai-papertrade/us-pilot/releases/pilot-runtime-ab282cd`. The current
+highest-priority systemd drop-in is
+`/etc/systemd/system/paperbot-us-pilot.service.d/zzzz-observer-projection.conf`.
+The original `risk_baselines.py` is preserved next to it with the suffix
+`.pre-09228e2`.
 
 To roll back, change the highest-priority `WorkingDirectory`, `ExecStart`, and
 configuration drop-in for `paperbot-us-pilot.service`, then run:
