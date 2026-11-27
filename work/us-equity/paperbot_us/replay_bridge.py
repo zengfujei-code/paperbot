@@ -148,7 +148,6 @@ class ReplayBridge:
     def _run(self,kind,archive,record_id,source_archive=None,*,expected_heads=None):
         try:
             if record_id is not None: identity(record_id)
-            elif kind!='model': raise ValueError('record identity required')
             release=self.release
             heads={} if expected_heads is None else expected_heads
             if type(heads) is not dict or not set(heads)<=({'quant'} if kind=='quant' else {'quant','model'}):
@@ -184,6 +183,10 @@ class ReplayBridge:
 
     def quant(self,archive,identity,*,expected_head=None):
         return self._run('quant',archive,identity,expected_heads={'quant':expected_head} if expected_head is not None else None)
+
+    def latest_quant(self,archive,*,expected_head=None):
+        """Select the newest successful decision under the same guarded replay."""
+        return self._run('quant',archive,None,expected_heads={'quant':expected_head} if expected_head is not None else None)
 
     def review(self,archive,identity,*,source_archive,expected_quant_head=None,expected_model_head=None):
         if identity is None: raise ReplayError('explicit_record_identity_required')

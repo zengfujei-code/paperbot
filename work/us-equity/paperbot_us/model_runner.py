@@ -48,7 +48,11 @@ def _source_rows(path):
     return [{**decode_json(raw),'audit_sha256':digest} for raw,digest in rows],decode_json(pulse[0]) if pulse else None
 
 
-def source_decision(path,identity):
+def _source(path,identity,bridge=None):
+    if bridge is not None:
+        proof=bridge.quant(path,identity).read()
+        quant=proof['quant']
+        return {**quant['record'],'audit_sha256':quant['digest']}
     archive=ObservationArchive(path);archive.verify()
     with closing(sqlite3.connect(archive.path.as_uri()+'?mode=ro',uri=True,timeout=10)) as db:
         rows=db.execute('SELECT payload,digest FROM observations WHERE instr(payload,?)>0 LIMIT 2',
@@ -56,6 +60,10 @@ def source_decision(path,identity):
     if len(rows)!=1: raise ValueError('source decision unavailable')
     record={**decode_json(rows[0][0]),'audit_sha256':rows[0][1]};replay_decision(record)
     return record
+
+
+def source_decision(path,identity,*,bridge=None):
+    return _source(path,identity,bridge)
 
 
 def _summary(record):
@@ -69,8 +77,8 @@ def _summary(record):
         model=receipt['model'],final_action='hold',vetoes=vetoes)
 
 
-def replay_review(record,source):
-    replay_decision(source)
+def replay_review(record,source,*,pinned=False):
+    if not pinned: replay_decision(source)
     if (record['kind']!='model_review'
             or record['code_sha256'] not in {_version()}|LEGACY_CODE_SHA256
             or record['prompt_version']!=PROMPT_VERSION or record['source_identity']!=source['identity']
@@ -113,7 +121,8 @@ def _history(journal,now):
     return attempts,reviews
 
 
-def assistance_once(*,client,source_archive,archive,publish,clock=None,historical=False,positions_snapshot=None):
+def assistance_once(*,client,source_archive,archive,publish,clock=None,historical=False,positions_snapshot=None,
+                    pinned_bridge=None):
     clock=clock or (lambda:datetime.now(timezone.utc));now=utc_time(clock())
     result=dict(schema=1,mode='paper',phase='model_assistance',execution_enabled=False,
         generated_at=now.timestamp(),status='unavailable',decisions=[],attempts_today=0,daily_limit=DAILY_LIMIT,
@@ -121,6 +130,9 @@ def assistance_once(*,client,source_archive,archive,publish,clock=None,historica
     journal=ObservationArchive(archive)
     try:
         if type(historical) is not bool: raise ValueError('historical context required')
+        bridge=pinned_bridge
+        if bridge is not None and not callable(getattr(bridge,'quant',None)):
+            raise ValueError('pinned source contract')
         with _exclusive(Path(archive)):
             attempts,reviews=_history(journal,now.timestamp())
             rows,pulse=_source_rows(source_archive);selection=[];seen=set();market_open=False;market_known=False
@@ -141,7 +153,9 @@ def assistance_once(*,client,source_archive,archive,publish,clock=None,historica
                 age=now.timestamp()-row['bar_ends_at']
                 if not 0<=row['generated_at']<=now.timestamp(): raise ValueError('future quant input')
                 if 0<=age<=(86400 if historical else 1020) and (historical or open_now):
-                    replay_decision(row)
+                    if bridge is not None:
+                        bridge.quant(source_archive,row['identity']).read()
+                    else: replay_decision(row)
                     seen.add(row['symbol'])
                     selection.append(row)
             selection.sort(key=lambda row: (not row['entry_candidate'], -row['bar_ends_at']))
@@ -184,7 +198,7 @@ def assistance_once(*,client,source_archive,archive,publish,clock=None,historica
                             source_identity=source['identity'],source_sha256=source['audit_sha256'],
                             historical=historical,request=body,receipt=receipt,request_started_at=request_at.timestamp(),
                             input_current_at_review=_current(source,datetime.fromtimestamp(at,timezone.utc),False))
-                        replay_review(record,source)
+                        replay_review(record,source,pinned=bridge is not None)
                         outcome=journal.append(record);reviews.append(outcome)
                     result['audit_sha256']=outcome['audit_sha256']
             clean=[];symbols=set()

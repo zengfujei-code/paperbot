@@ -158,6 +158,20 @@ def select(db,identity,kind,allowed):
     return matches[0]
 
 
+def latest_rules(db,allowed):
+    """Return one complete successful decision under a full-chain read."""
+    result=None
+    for sequence,payload,previous,digest in db.execute(
+            'SELECT seq,payload,previous_digest,digest FROM observations ORDER BY seq'):
+        row=protocol.strict_json(payload)
+        if row.get('kind')!='decision' or row.get('reason')!='rules_evaluated': continue
+        if set(row)!=allowed: raise ValueError('unsupported record fields')
+        record_shape(row,'decision')
+        result=dict(sequence=sequence,previous_digest=previous,digest=digest,payload=payload,record=row)
+    if result is None: raise ValueError('successful decision unavailable')
+    return result
+
+
 def require_prefix(db,head):
     if head is None:return
     exact(head,{'sequence','digest'});protocol.identity(head['digest'])
@@ -174,7 +188,6 @@ def main():
             or type(value['schema']) is not int or value['schema']!=1 or value['kind'] not in ('quant','model')):
         raise ValueError('replay request contract')
     if value['identity'] is not None: protocol.identity(value['identity'])
-    elif value['kind']!='model': raise ValueError('record identity required')
     if protocol.bridge_version()!=value['bridge_sha256']: raise ValueError('bridge source mismatch')
     heads=value['expected_heads']
     if type(heads) is not dict or not set(heads)<=({'quant'} if value['kind']=='quant' else {'quant','model'}):raise ValueError('expected heads contract')
@@ -196,7 +209,8 @@ def main():
         if value['source_archive'] is not None: raise ValueError('unexpected source archive')
         with archive(value['archive'],monitor) as (db,head):
             require_prefix(db,heads.get('quant'))
-            quant=select(db,value['identity'],'decision',QUANT);quant['head']=head
+            quant=(select(db,value['identity'],'decision',QUANT)
+                if value['identity'] is not None else latest_rules(db,QUANT));quant['head']=head
             summary=shadow.replay_decision({**quant['record'],'audit_sha256':quant['digest']})
         output.update(quant=quant,summary=summary)
     else:

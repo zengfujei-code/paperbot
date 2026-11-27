@@ -48,6 +48,21 @@ class ModelRunnerTests(unittest.TestCase):
         records[1]['request']['max_tokens']=500
         with self.assertRaises(ValueError): self.m.replay_review(records[1],source)
 
+    def test_pinned_source_replays_exact_archived_rules_without_current_version_shortcut(self):
+        with closing(sqlite3.connect(self.root/'decisions.sqlite')) as db:
+            rows=[json.loads(raw) for raw, in db.execute('SELECT payload FROM observations')]
+        source=self.m.source_decision(self.root/'decisions.sqlite',next(
+            r['identity'] for r in rows if r['kind']=='decision' and r['reason']=='rules_evaluated'))
+        class Evidence:
+            def read(self): return {'quant':{'record':source,'digest':source['audit_sha256']}}
+        bridge=type('Bridge',(),{'quant':lambda _self,path,identity:Evidence()})()
+        exact=self.m.source_decision(self.root/'decisions.sqlite',source['identity'],bridge=bridge)
+        self.assertEqual(exact,source)
+        result=self.m.assistance_once(client=self.client,source_archive=self.root/'decisions.sqlite',
+            archive=self.root/'pinned-model.sqlite',publish=self.root/'pinned-model.json',clock=lambda:self.now,
+            pinned_bridge=bridge)
+        self.assertEqual(result['status'],'reviewed')
+
     def test_buy_candidate_is_reviewed_ahead_of_more_recent_non_actionable_symbols(self):
         self.fixture.now += timedelta(minutes=15)
         self.now = self.fixture.now

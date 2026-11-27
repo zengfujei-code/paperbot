@@ -188,5 +188,11 @@ class ReplayBridgeTests(unittest.TestCase):
             self.bridge.latest_review(self.root/'model.sqlite',source_archive=self.root/'decisions.sqlite')
         self.assertTrue(all(not p.exists() for p in companions),'a rejected read must not create WAL/SHM companions')
 
+    def test_latest_quant_selection_uses_the_same_guarded_full_chain_replay(self):
+        proof=self.bridge.latest_quant(self.root/'decisions.sqlite').read()
+        self.assertEqual(proof['kind'],'quant')
+        self.assertEqual(proof['summary'],self.bridge.quant(
+            self.root/'decisions.sqlite',proof['quant']['record']['identity']).read()['summary'])
+
 
 if __name__=='__main__': unittest.main()
