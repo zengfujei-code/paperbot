@@ -273,6 +273,7 @@ class PilotTests(unittest.TestCase):
         with patch.object(p.n.broker,'_request',side_effect=lambda *a,**k:calls.append(a)):
             result=coordinator.tick()
         self.assertEqual(calls,[]);self.assertEqual(result['status'],'continuity_unavailable')
+        self.assertFalse(result['account_snapshot_current'])
         self.assertNotIn('PRIVATE',_json(result))
 
     def test_near_close_equity_mismatch_retries_full_read_once(self):
@@ -387,6 +388,7 @@ class PilotTests(unittest.TestCase):
             review_cursor=self.review_cursor(),clock=lambda:self.now)
         result=c._report('observing_signal',cycle=p.cycle)
         self.assertTrue(result['accounting_ok']);self.assertEqual(result['cash_usd'],9250)
+        self.assertTrue(result['account_snapshot_current'])
         self.assertEqual(result['holdings'][0]['symbol'],'AAPL');self.assertEqual(result['holdings'][0]['quantity'],5)
         self.assertEqual(result['open_orders_count'],1);self.assertEqual(result['profit_usd'],0)
 

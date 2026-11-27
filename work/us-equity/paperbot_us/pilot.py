@@ -187,6 +187,7 @@ class PilotCoordinator:
                         and 0<=(now-book.receipt.as_of).total_seconds()<=60):
                     self.account_received_at = book.account.received_at
                     report.update(accounting_ok=True,**self._account_projection(book,now))
+                    report['account_snapshot_current']=True
                     report.update(reconciliation_status=cycle.status,
                         reconciliation_findings=list(cycle.findings),
                         native_group_states=list(cycle.native_states))
@@ -195,6 +196,7 @@ class PilotCoordinator:
                     book=self._latest_reconciled_account(now)
                     if book is not None:
                         report['last_verified_account']=self._account_projection(book,now)
+                        report['account_snapshot_current']=False
                 except Exception:
                     pass
         except Exception:report['execution_enabled']=False
