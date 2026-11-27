@@ -79,6 +79,17 @@ class ModelRunnerTests(unittest.TestCase):
         self.assertEqual(first['decisions'][0]['reviewed_at'],second['decisions'][0]['reviewed_at'])
         self.assertEqual(first['audit_sha256'],second['audit_sha256'])
 
+    def test_hourly_budget_allows_one_minute_reviews_through_sixty(self):
+        self.assertEqual(self.m.HOURLY_LIMIT,60)
+        self.assertEqual(self.m.MIN_INTERVAL,60)
+        journal=self.m.ObservationArchive(self.root/'model.sqlite')
+        for n in range(self.m.HOURLY_LIMIT):
+            journal.append(dict(kind='model_attempt',identity=f'{n:064x}',
+                generated_at=self.now.timestamp()-1800+n*2))
+        result=self.run_once()
+        self.assertEqual(result['status'],'rate_limited')
+        self.assertEqual(self.client.calls,[])
+
     def test_held_symbol_is_prioritized_even_when_it_is_not_an_entry_candidate(self):
         self.now+=timedelta(minutes=15);self.fixture.now=self.now
         self.fixture.append_scan(('AAPL','MSFT','SPY'))

@@ -3,7 +3,7 @@ Description=Check for new US quantitative decisions under persisted model-call l
 
 [Timer]
 OnBootSec=25s
-OnUnitInactiveSec=30s
+OnUnitInactiveSec=15s
 AccuracySec=2s
 Unit=paperbot-us-model.service
 

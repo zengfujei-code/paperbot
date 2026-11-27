@@ -18,7 +18,7 @@ from .runner import _exclusive
 from .shadow import MAX_ANALYSIS_SYMBOLS,replay_decision,_version as quant_version
 
 DAILY_LIMIT=500
-HOURLY_LIMIT=20
+HOURLY_LIMIT=60
 MIN_INTERVAL=60
 LEGACY_CODE_SHA256=frozenset({
     'a998053cc2db295446a19b01986678f3db6d73b5ac4ccda5a9a7e9a13ca815bf',
