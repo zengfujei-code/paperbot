@@ -835,7 +835,7 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
     <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 19h18M5 14l4-4 4 2 6-7m-4 0h4v4"/></svg>
   </span>Paperbot</a>
   <nav aria-label="看板导航"><a href="#overview">账户总览</a><a href="#stocks">股票</a><a href="#ai">AI 分析</a><a href="#research">策略验证</a><a href="#activity">交易记录</a><a href="#open-orders">未结订单</a></nav>
-  <div class="top-right"><span class="tag" id="executionMode">模拟盘</span><button type="button" class="refresh" id="refresh">刷新数据</button></div>
+  <div class="top-right"><span class="tag" id="dailyEntryLimit">每日入场上限 —</span><span class="tag" id="executionMode">模拟盘</span><button type="button" class="refresh" id="refresh">刷新数据</button></div>
 </div></header>
 <main class="wrap" id="overview">
   <div class="heading"><div><h1>美股模拟看板</h1><p class="muted">跟踪组合表现、量化信号与 DeepSeek 复核</p></div><span class="hint" id="started">运行起点 —</span></div>
@@ -1208,6 +1208,7 @@ function paint(d) {
   text('state',d.system_status || '状态暂时不可用');
   const marketClosed = d.pilot_status === 'market_closed' || /休市/.test(d.system_status || '');
   text('executionMode',d.execution_enabled!==true ? '只读观察' : marketClosed ? '模拟已授权｜休市' : '模拟执行已授权');
+  text('dailyEntryLimit',Number.isInteger(d.daily_entry_limit) ? '每日入场上限 ' + count(d.daily_entry_limit) + ' 笔' : '每日入场上限待核验');
   $('statusStrip').dataset.health = current ? 'ok' : 'warning';
   text('updated','账户记录 ' + timestamp(d.account_observed_at || d.observed_at) + ' · 每 10 秒更新');
   text('started','运行起点 ' + timestamp(d.paper_started_at || d.observing_started_at));
