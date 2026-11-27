@@ -5,7 +5,6 @@ from dataclasses import asdict
 from datetime import date,datetime,timedelta,timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -41,13 +40,7 @@ def _json(value):
 
 def _version():
     digest=hashlib.sha256()
-    names=('shadow.py','quant.py','backtest.py','research.py','risk.py','data.py','alpaca.py','audit.py','scanner.py','runner.py','monitor.py','position_watch.py')
-    # The shadow unit and the pilot supervisor are separate trusted roles over
-    # the same frozen quant source. An explicit role marker keeps their replay
-    # identity equal without treating arbitrary directory differences as safe.
-    if os.environ.get('PAPERBOT_PILOT_RUNTIME')=='1':
-        names=names[:-1]
-    for name in names:
+    for name in ('shadow.py','quant.py','backtest.py','research.py','risk.py','data.py','alpaca.py','audit.py','scanner.py','runner.py','monitor.py','position_watch.py'):
         digest.update(name.encode()+b'\0'+Path(__file__).with_name(name).read_bytes()+b'\0')
     return digest.hexdigest()
 

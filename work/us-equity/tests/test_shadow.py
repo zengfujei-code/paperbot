@@ -1,7 +1,6 @@
 from datetime import datetime,timedelta,timezone
 import importlib
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -123,14 +122,6 @@ class ShadowTests(unittest.TestCase):
         unknown['code_sha256']='f'*64
         with self.assertRaises(ValueError):
             self.m.replay_decision(unknown)
-
-    def test_pilot_role_shares_the_frozen_shadow_identity_only_with_the_explicit_marker(self):
-        ordinary=self.m._version()
-        with patch.dict(os.environ,{'PAPERBOT_PILOT_RUNTIME':'1'}):
-            pilot=self.m._version()
-        self.assertNotEqual(ordinary,pilot)
-        with patch.dict(os.environ,{'PAPERBOT_PILOT_RUNTIME':'yes'}):
-            self.assertEqual(self.m._version(),ordinary)
 
     def test_a_newer_rejected_symbol_does_not_reenter_from_an_older_scan(self):
         self.now += timedelta(seconds=25)
