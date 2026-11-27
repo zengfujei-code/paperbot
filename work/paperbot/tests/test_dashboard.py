@@ -195,12 +195,16 @@ class DashboardTests(unittest.TestCase):
             decision=dict(symbol='AAPL')
             if market_path == US_MARKET_PATH:
                 decision['bars']=[[1700000000,100,103,99,102,60]]
-            return dict(mode='paper',system_status='模拟试运行期限已结束',accounting_ok=True,
+            return dict(mode='paper',system_status='模拟试运行期限已结束',execution_enabled=True,accounting_ok=True,
                         profit_usd=12.25,return_pct=.1225,observed_at=1700000000,
+                        phase='experimental_pilot',details_ok=True,positions_count=1,open_orders_count=1,
                         scan=dict(status='ok',pool_size=13210,checked_count=100,candidate_count=4,
                                   as_of=1700000000,private='PRIVATE_SCAN'),
                         analysis=dict(decisions=[decision]),model=dict(decisions=[decision]),
-                        cash_usd=9600,holdings=[dict(symbol='AAPL')],recent_trades=[dict(symbol='AAPL')],
+                        cash_usd=9600,equity_usd=9604,
+                        holdings=[dict(symbol='AAPL',quantity=2,average_cost_usd=200,
+                                       reference_price_usd=202,unrealized_usd=4)],
+                        recent_trades=[dict(symbol='AAPL')],
                         open_orders=[dict(symbol='AAPL')],account_id='PRIVATE_ACCOUNT')
 
         def request(handler,host=None,path='/api/us/status'):
@@ -223,23 +227,24 @@ class DashboardTests(unittest.TestCase):
             code,raw=request(Handler)
             self.assertEqual(code,200)
             public=json.loads(raw)
-            self.assertEqual(set(public),{'view','mode','system_status','accounting_ok','profit_usd',
-                                          'return_pct','observed_at','scan'})
+            self.assertEqual(public['view'],'public')
+            self.assertTrue(public['execution_enabled'])
             self.assertEqual(public['profit_usd'],12.25)
+            self.assertEqual(public['holdings'][0]['symbol'],'AAPL')
             self.assertEqual(public['scan']['checked_count'],100)
             self.assertNotIn('PRIVATE',raw.decode())
-            broker.assert_not_called()
+            broker.assert_called_once()
             market.assert_not_called()
             code,html=request(Handler,path='/us')
             self.assertEqual(code,200)
-            self.assertIn('模拟盈亏',html.decode())
-            self.assertNotIn('未结订单',html.decode())
+            self.assertIn('当前持仓',html.decode())
+            self.assertIn('未结订单',html.decode())
             code,raw=request(PersonalHandler)
             self.assertEqual(code,200)
             personal=json.loads(raw)
             self.assertIn('open_orders',personal)
             self.assertEqual(personal['broker_open_orders']['count'],0)
-            broker.assert_called_once()
+            self.assertEqual(broker.call_count,2)
             self.assertIn('AAPL',personal['history_market'])
             market.assert_called_once()
             self.assertIn('bars',personal['analysis']['decisions'][0])

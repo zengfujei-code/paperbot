@@ -11,6 +11,7 @@ class PilotDashboardTests(unittest.TestCase):
             execution_enabled=True,formal_strategy_accepted=False,live_authorized=False,
             generated_at=self.now-10,status='observing_signal',action='hold',symbol='AAPL',reasons=[],
             accounting_ok=True,cash_usd=9600,equity_usd=10004,profit_usd=4,return_pct=.04,
+            account_snapshot_current=True,account_observed_at=self.now-10,
             positions_count=1,open_orders_count=1,holdings=[dict(symbol='AAPL',quantity=2,
                 average_cost_usd=200,reference_price_usd=202,unrealized_usd=4)],recent_trades=[],
             started_at=self.now-100,entries_paused=False,orders_halted=False,account_id='PRIVATE_ACCOUNT')
@@ -24,7 +25,22 @@ class PilotDashboardTests(unittest.TestCase):
     def test_actual_pilot_pnl_holdings_and_status_are_public_without_account_id(self):
         r=self.read();self.assertTrue(r['accounting_ok']);self.assertEqual(r['profit_usd'],4)
         self.assertTrue(r['execution_enabled']);self.assertEqual(r['holdings'][0]['symbol'],'AAPL')
+        self.assertTrue(r['account_snapshot_current'])
         self.assertFalse(r['formal_strategy_accepted']);self.assertNotIn('PRIVATE',json.dumps(r))
+
+    def test_last_verified_account_remains_visible_during_a_pending_cycle(self):
+        account={name:self.value[name] for name in ('cash_usd','equity_usd','profit_usd','return_pct',
+            'account_observed_at','positions_count','open_orders_count','holdings')}
+        account['recent_trades']=[]
+        self.value.update(accounting_ok=False,status='reconciliation_pending',execution_enabled=False,
+            cash_usd=None,equity_usd=None,profit_usd=None,return_pct=None,positions_count=None,
+            open_orders_count=None,holdings=[],last_verified_account=account)
+        result=self.read()
+        self.assertTrue(result['accounting_ok'])
+        self.assertFalse(result['account_snapshot_current'])
+        self.assertEqual(result['profit_usd'],4)
+        self.assertEqual(result['holdings'][0]['symbol'],'AAPL')
+        self.assertEqual(result['account_observed_at'],self.now-10)
 
     def test_open_stop_is_allowlisted_and_invalid_or_old_details_are_distinct(self):
         self.assertIsNone(self.read()['open_orders'])
@@ -61,6 +77,29 @@ class PilotDashboardTests(unittest.TestCase):
         self.assertIsNone(_read_broker_open_orders(self.path,now=self.now+121))
         self.path.write_text(json.dumps({**value,'open_orders_count':0}))
         self.assertIsNone(_read_broker_open_orders(self.path,now=self.now))
+
+    def test_shadow_research_is_allowlisted_and_stale_or_private_data_is_hidden(self):
+        from dashboard import read_us_shadow_regime
+        path=self.path.with_name('shadow-regime.json')
+        value=dict(schema=1,mode='paper',execution_enabled=False,source_ready=True,
+            generated_at=self.now-4,status='collecting',settled_cohorts=6,pending_cohorts=2,
+            report_session_days=['2026-11-27'],account_id='PRIVATE_ACCOUNT',
+            regime_selection=dict(model_status='awaiting_history',calibration_days=[],selection_days=[],
+                private='PRIVATE_REGIME'),
+            policies=dict(reference=dict(sampled_entries=14,
+                    scenarios={'2':dict(net_pnl_usd=-8.2,cost_usd=8.5),
+                               '10':dict(net_pnl_usd=-29.9,cost_usd=30.2)}),
+                aggressive=dict(sampled_entries=23,
+                    scenarios={'2':dict(net_pnl_usd=-2.7,cost_usd=14.0),
+                               '10':dict(net_pnl_usd=-37.9,cost_usd=49.2)}),
+                private='PRIVATE_POLICY'))
+        path.write_text(json.dumps(value))
+        result=read_us_shadow_regime(path,now=self.now)
+        self.assertEqual(result['model_status'],'awaiting_history')
+        self.assertEqual(result['settled_cohorts'],6)
+        self.assertEqual(result['policies']['aggressive']['scenarios']['10']['net_pnl_usd'],-37.9)
+        self.assertNotIn('PRIVATE',json.dumps(result))
+        self.assertEqual(read_us_shadow_regime(path,now=self.now+901)['status'],'unavailable')
 
     def test_stale_dead_worker_or_wrong_profit_never_show_verified_pnl(self):
         for change in (dict(generated_at=self.now-1001),dict(profit_usd=5),dict(live_authorized=True),dict(mode='live')):

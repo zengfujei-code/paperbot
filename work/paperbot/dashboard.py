@@ -26,8 +26,10 @@ US_STATUS_PATH = Path(os.getenv("DASHBOARD_US_STATUS_PATH", "/data/us/status.jso
 US_PILOT_PATH = US_STATUS_PATH.with_name('pilot.json')
 US_ANALYSIS_PATH = Path(os.getenv("DASHBOARD_US_ANALYSIS_PATH", "/data/us/analysis.json"))
 US_MODEL_PATH = Path(os.getenv("DASHBOARD_US_MODEL_PATH", "/data/us/model.json"))
+US_SHADOW_PATH = US_STATUS_PATH.with_name('shadow-regime.json')
 US_MARKET_PATH = Path(os.getenv("DASHBOARD_US_MARKET_PATH", "/var/lib/paperbot-us-shadow/market.json"))
 US_BROKER_ORDERS_PATH = Path(os.getenv("DASHBOARD_US_BROKER_ORDERS_PATH", "/var/lib/paperbot-us-personal-orders/orders.json"))
+US_PUBLIC_ORDERS_PATH = US_STATUS_PATH.with_name('broker-orders.json')
 US_HISTORY_MARKET_PATH = Path(os.getenv("DASHBOARD_US_HISTORY_MARKET_PATH", "/var/lib/paperbot-us-personal-market/market.json"))
 US_ANALYSIS_MAX_SYMBOLS = 12
 US_ANALYSIS_FORMULAS = frozenset(('simple-window-v1', 'regular-session-window-v1'))
@@ -398,9 +400,9 @@ def read_us_model(path: Path = US_MODEL_PATH, *, now: float | None = None):
     except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError): return fallback
 
 
-def _us_details(value, generated, account_at, digest, now):
+def _us_details(value, generated, account_at, digest, now, max_age=75):
     if (value.get('details_ok') is not True or account_at is None or not account_at<=generated<=now
-            or now-account_at>75 or not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest)):
+            or now-account_at>max_age or not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest)):
         return {}
     counts=[value.get(n) for n in ('positions_count','open_orders_count')]
     holdings=value.get('holdings');trades=value.get('recent_trades')
@@ -486,15 +488,65 @@ def _read_broker_open_orders(path, *, now):
     return None
 
 
+def read_us_shadow_regime(path: Path = US_SHADOW_PATH, *, now: float | None = None) -> dict[str, Any]:
+    fallback=dict(status='unavailable',generated_at=None,model_status=None,settled_cohorts=None,
+        pending_cohorts=None,calibration_days=[],selection_days=[],policies=None)
+    now=time.time() if now is None else now
+    try:
+        value=_read_us_shadow_json(path)
+        generated=_number(value.get('generated_at'))
+        regime=value.get('regime_selection')
+        settled=value.get('settled_cohorts');pending=value.get('pending_cohorts')
+        if (value.get('schema')!=1 or value.get('mode')!='paper'
+                or value.get('execution_enabled') is not False or value.get('source_ready') is not True
+                or value.get('status') not in ('collecting','selected','evaluated')
+                or generated is None or not 0<=now-generated<=900
+                or type(settled) is not int or type(pending) is not int
+                or not 0<=settled<=100000 or not 0<=pending<=1000
+                or not isinstance(regime,dict)
+                or regime.get('model_status') not in ('waiting_for_first_cohort','awaiting_history',
+                    'calibrating','selecting','selected','insufficient_support')
+                or not isinstance(regime.get('calibration_days'),list)
+                or not isinstance(regime.get('selection_days'),list)
+                or len(regime['calibration_days'])>8 or len(regime['selection_days'])>8):
+            return fallback
+        days=[]
+        for row in regime['calibration_days']+regime['selection_days']:
+            if not isinstance(row,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',row): return fallback
+        policies={}
+        for name in ('reference','aggressive'):
+            item=value.get('policies',{}).get(name)
+            if not isinstance(item,dict): return fallback
+            sampled=item.get('sampled_entries');scenarios=item.get('scenarios')
+            if (type(sampled) is not int or not 0<=sampled<=100000
+                    or not isinstance(scenarios,dict)): return fallback
+            clean={}
+            for bps in ('2','10'):
+                row=scenarios.get(bps)
+                if not isinstance(row,dict): return fallback
+                net=_number(row.get('net_pnl_usd'));cost=_number(row.get('cost_usd'))
+                if (net is None or cost is None or abs(net)>1e12 or not 0<=cost<=1e12): return fallback
+                clean[bps]=dict(net_pnl_usd=net,cost_usd=cost)
+            policies[name]=dict(sampled_entries=sampled,scenarios=clean)
+        return dict(status=value['status'],generated_at=generated,model_status=regime['model_status'],
+            settled_cohorts=settled,pending_cohorts=pending,
+            calibration_days=list(regime['calibration_days']),selection_days=list(regime['selection_days']),
+            policies=policies)
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError):
+        return fallback
+
+
 def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None,
                   market_path: Path | None = None) -> dict[str, Any]:
     now=time.time() if now is None else now
     result=dict(mode='paper',phase='experimental_pilot',execution_enabled=False,capital_usd=10000,
         formal_strategy_accepted=False,system_status='试运行状态待核验',accounting_ok=False,
+        account_snapshot_current=False,account_observed_at=None,
         equity_usd=None,cash_usd=None,profit_usd=None,return_pct=None,positions_count=None,open_orders_count=None,
         observed_at=None,observing_started_at=None,paper_started_at=None,details_ok=False,
         holdings=[],recent_trades=[],open_orders=None,holdings_limited=False,history_window_limited=False,
         analysis=read_us_analysis(now=now,market_path=market_path),model=read_us_model(now=now),
+        research=read_us_shadow_regime(now=now),
         scan=read_us_snapshot(US_STATUS_PATH,now=now,pilot_path=None)['scan'])
     def read(target):
         if target.is_symlink():raise ValueError('projection link refused')
@@ -533,22 +585,28 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None,
             pilot_status=status)
         started=_number(value.get('started_at'))
         if started is not None and 0<started<=generated:result.update(observing_started_at=started,paper_started_at=started)
-        positions_count=value.get('positions_count')
-        if value.get('accounting_ok') is not True or type(positions_count) is not int: return result
+        current=value.get('accounting_ok') is True
+        account=value if current else value.get('last_verified_account')
+        if not isinstance(account,dict): return result
+        positions_count=account.get('positions_count')
+        account_at=_number(account.get('account_observed_at'))
+        if current and account_at is None: account_at=generated
+        if type(positions_count) is not int or account_at is None or not 0<account_at<=generated: return result
         # Reuse the existing explicit financial/stock allowlist. This is the
         # last verified book observation, labelled with its real timestamp.
-        details=_us_details({**value,'details_ok':True,'holdings_limited':positions_count>20,
-            'history_window_limited':False},generated,generated,'a'*64,generated)
+        details=_us_details({**value,**account,'details_ok':True,'holdings_limited':positions_count>20,
+            'history_window_limited':False},generated,account_at,'a'*64,generated,max_age=600)
         fields=('equity_usd','cash_usd','profit_usd','return_pct')
-        numbers={n:_number(value.get(n)) for n in fields}
+        numbers={n:_number(account.get(n)) for n in fields}
         good=(details.get('details_ok') is True
             and all(v is not None and abs(v)<=1e12 for v in numbers.values())
             and abs(numbers['equity_usd']-10000-numbers['profit_usd'])<.011
             and abs(numbers['profit_usd']/100-numbers['return_pct'])<.000001
             and abs(numbers['cash_usd']+sum(h['quantity']*h['reference_price_usd'] for h in details['holdings'])-numbers['equity_usd'])<.011)
         if good:
-            result.update(numbers,accounting_ok=True,**details)
-            result['open_orders']=_us_open_orders(value,details['open_orders_count'],generated)
+            result.update(numbers,accounting_ok=True,account_snapshot_current=current,
+                account_observed_at=account_at,**details)
+            result['open_orders']=_us_open_orders(account,details['open_orders_count'],account_at)
         return result
     except (OSError,ValueError,TypeError,KeyError,OverflowError):return result
 
@@ -770,8 +828,8 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
   <a class="brand" href="/us" aria-label="Paperbot 美股看板首页"><span class="brand-mark" aria-hidden="true">
     <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 19h18M5 14l4-4 4 2 6-7m-4 0h4v4"/></svg>
   </span>Paperbot</a>
-  <nav aria-label="看板导航"><a href="#overview">账户总览</a><a href="#stocks">股票</a><a href="#ai">AI 分析</a><a href="#activity">交易记录</a><a href="#open-orders">未结订单</a></nav>
-  <div class="top-right"><span class="tag">模拟盘</span><button type="button" class="refresh" id="refresh">刷新数据</button></div>
+  <nav aria-label="看板导航"><a href="#overview">账户总览</a><a href="#stocks">股票</a><a href="#ai">AI 分析</a><a href="#research">策略验证</a><a href="#activity">交易记录</a><a href="#open-orders">未结订单</a></nav>
+  <div class="top-right"><span class="tag" id="executionMode">模拟盘</span><button type="button" class="refresh" id="refresh">刷新数据</button></div>
 </div></header>
 <main class="wrap" id="overview">
   <div class="heading"><div><h1>美股模拟看板</h1><p class="muted">跟踪组合表现、量化信号与 DeepSeek 复核</p></div><span class="hint" id="started">运行起点 —</span></div>
@@ -826,6 +884,14 @@ footer {margin-top:17px;color:var(--muted);font-size:12px}
     <section class="panel scan" aria-labelledby="scanTitle">
       <div class="panel-head"><div><h2 id="scanTitle">行情扫描</h2><p class="hint" id="scanStatus">等待扫描状态</p></div><span class="tag">Alpaca IEX</span></div>
       <dl class="facts"><div class="stat"><dt>股票池</dt><dd id="pool">—</dd></div><div class="stat"><dt>本轮已检查</dt><dd id="checked">—</dd></div><div class="stat"><dt>本轮候选</dt><dd id="candidates">—</dd></div><div class="stat"><dt>扫描时间</dt><dd id="scanTime">—</dd></div></dl>
+    </section>
+    <section class="panel" id="research" aria-labelledby="researchTitle">
+      <div class="panel-head"><div><h2 id="researchTitle">策略验证</h2><p class="hint" id="researchStatus">等待前瞻样本</p></div><span class="tag">研究模式</span></div>
+      <div class="panel-body">
+        <dl class="facts"><div class="stat"><dt>已结算 cohort</dt><dd id="settledCohorts">—</dd></div><div class="stat"><dt>待结算 cohort</dt><dd id="pendingCohorts">—</dd></div><div class="stat"><dt>状态模型</dt><dd id="regimeStatus">—</dd></div></dl>
+        <div class="ai-budget" id="researchPolicies">暂无成本后比较</div>
+        <p class="ai-note">参考策略与激进策略只做前瞻研究，不会自动替换正式策略。只有两个成本情景都通过预设标准，才会进入后续影子晋级。</p>
+      </div>
     </section>
     </div>
   </div>
@@ -905,6 +971,9 @@ const modelStates = {reviewed:'已生成复核记录',waiting_for_new_bar:'等�
   model_unavailable:'本轮模型响应未通过核验'};
 const quantReasons = {insufficient_bars:'行情样本不足，等待指标预热',input_unavailable:'本轮行情暂不可用',
   invalid_or_stale_bars:'行情缺失或过期',rules_evaluated:'量化规则已评估'};
+const regimeStates = {waiting_for_first_cohort:'等待首组到期样本',awaiting_history:'累计历史样本',
+  calibrating:'校准波动状态',selecting:'比较策略',selected:'已选择影子策略',
+  insufficient_support:'样本覆盖不足',unavailable:'研究快照暂不可用'};
 let selected = null;
 let latest = {};
 let busy = false;
@@ -984,6 +1053,21 @@ function paintModel(model, symbol) {
   }
   card.append(make('div',context,'hint'),make('h3',row.symbol + ' · ' + (actionLabels[row.action] || '观望')),make('p',row.reason),detail);
   target.replaceChildren(card);
+}
+function paintResearch(research) {
+  const r=research||{};
+  const policies=r.policies||{};
+  text('researchStatus',r.status==='collecting'?'前瞻样本收集中':r.status==='selected'?'已有影子选型':'研究状态待更新');
+  text('settledCohorts',count(r.settled_cohorts));
+  text('pendingCohorts',count(r.pending_cohorts));
+  text('regimeStatus',regimeStates[r.model_status]||'等待状态评估');
+  const summary=name=>{
+    const p=policies[name];if(!p)return '—';
+    const s=p.scenarios||{};
+    return count(p.sampled_entries)+' 次 · 2bps ' + signed(s['2']?.net_pnl_usd) +
+      ' USD · 10bps ' + signed(s['10']?.net_pnl_usd) + ' USD';
+  };
+  text('researchPolicies','参考策略：'+summary('reference')+'；激进策略：'+summary('aggressive'));
 }
 const chartTime = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
 let activeBars = [];
@@ -1112,11 +1196,13 @@ function paintSymbol(d) {
 function paint(d) {
   latest = d;
   const checked = d.accounting_ok === true;
+  const current = checked && d.account_snapshot_current !== false;
   const usableDetails = d.details_ok === true;
   const scan = d.scan || {};
   text('state',d.system_status || '状态暂时不可用');
-  $('statusStrip').dataset.health = checked ? 'ok' : 'warning';
-  text('updated','账户记录 ' + timestamp(d.observed_at) + ' · 每 10 秒更新');
+  text('executionMode',d.execution_enabled===true ? '模拟执行中' : '只读观察');
+  $('statusStrip').dataset.health = current ? 'ok' : 'warning';
+  text('updated','账户记录 ' + timestamp(d.account_observed_at || d.observed_at) + ' · 每 10 秒更新');
   text('started','运行起点 ' + timestamp(d.paper_started_at || d.observing_started_at));
   text('equity',money(checked ? d.equity_usd : null));
   text('cash',money(checked ? d.cash_usd : null));
@@ -1136,9 +1222,10 @@ function paint(d) {
     : '本批行情已记录 · 候选等待进一步评估';
   text('scanStatus',scan.status === 'ok' ? scanDetail :
     scan.status === 'market_closed' ? '美股休市 · 扫描随交易时段恢复' : '行情扫描暂待更新');
-  text('quality',(checked ? '账户已对账' : '资金数字等待对账') + ' · 北京时间 · 虚拟账户');
+  text('quality',(checked ? (d.account_snapshot_current===false ? '最近一次账户快照已对账 · 本轮仍待核验' : '账户已对账') : '资金数字等待对账') + ' · 北京时间 · 虚拟账户');
   paintStocks(d);
   paintSymbol(d);
+  paintResearch(d.research);
 }
 async function refresh() {
   if (busy) return;
@@ -1188,11 +1275,29 @@ async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'
 
 def public_us_status(snapshot: dict[str, Any]) -> dict[str, Any]:
     scan = snapshot.get('scan') or {}
-    return dict(view='public', mode='paper', system_status=snapshot.get('system_status'),
-                accounting_ok=snapshot.get('accounting_ok') is True,
-                profit_usd=snapshot.get('profit_usd'), return_pct=snapshot.get('return_pct'),
-                observed_at=snapshot.get('observed_at'),
-                scan={name: scan.get(name) for name in ('status','pool_size','checked_count','candidate_count','as_of')})
+    details_ok = snapshot.get('details_ok') is True
+    holdings = snapshot.get('holdings') if details_ok and isinstance(snapshot.get('holdings'), list) else []
+    trades = snapshot.get('recent_trades') if details_ok and isinstance(snapshot.get('recent_trades'), list) else []
+    return dict(
+        view='public', mode='paper', phase=snapshot.get('phase'), paper_only=True,
+        system_status=snapshot.get('system_status'),
+        execution_enabled=snapshot.get('execution_enabled') is True,
+        formal_strategy_accepted=False, capital_usd=10000,
+        accounting_ok=snapshot.get('accounting_ok') is True,
+        account_snapshot_current=snapshot.get('account_snapshot_current') is True,
+        account_observed_at=snapshot.get('account_observed_at'),
+        equity_usd=snapshot.get('equity_usd'), cash_usd=snapshot.get('cash_usd'),
+        profit_usd=snapshot.get('profit_usd'), return_pct=snapshot.get('return_pct'),
+        positions_count=snapshot.get('positions_count'),
+        open_orders_count=snapshot.get('open_orders_count'),
+        observed_at=snapshot.get('observed_at'),
+        observing_started_at=snapshot.get('observing_started_at'),
+        paper_started_at=snapshot.get('paper_started_at'),
+        details_ok=details_ok, holdings=holdings, recent_trades=trades,
+        holdings_limited=snapshot.get('holdings_limited') is True,
+        history_window_limited=snapshot.get('history_window_limited') is True,
+        analysis=snapshot.get('analysis'), model=snapshot.get('model'), research=snapshot.get('research'),
+        scan={name: scan.get(name) for name in ('status','pool_size','checked_count','candidate_count','as_of')})
 
 
 PUBLIC_US_PAGE = """<!doctype html>
@@ -1260,12 +1365,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path in ('/us','/us/'):
-            page = PUBLIC_US_PAGE if self.market_path is None else US_PAGE
-            self._send(200,"text/html; charset=utf-8",page.encode('utf-8'))
+            self._send(200,"text/html; charset=utf-8",US_PAGE.encode('utf-8'))
         elif self.path=='/api/us/status':
             value=read_us_snapshot(market_path=self.market_path)
             if self.market_path is None:
                 value=public_us_status(value)
+                value['broker_open_orders']=_read_broker_open_orders(US_PUBLIC_ORDERS_PATH,now=time.time())
             else:
                 value['view']='personal'
                 now=time.time()
