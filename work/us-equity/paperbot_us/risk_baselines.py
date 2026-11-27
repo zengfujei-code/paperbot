@@ -36,6 +36,13 @@ def _version():
     return digest.hexdigest()
 
 
+LEGACY_CODE_SHA256=frozenset({
+    # Historical observations remain replayable after native execution and
+    # review scheduling changed; every state transition is still recomputed.
+    '485e61e4282c718b3b1626af36a274b1c4ac0f153c4a8f34c53726a90182ff5e',
+})
+
+
 def _digest(value):
     return hashlib.sha256(_json(value).encode()).hexdigest()
 
@@ -252,7 +259,7 @@ class RiskBaselineStore:
         with closing(sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True)) as db:
             for payload, saved_digest in db.execute('SELECT payload,digest FROM observations ORDER BY seq'):
                 row = decode_json(payload)
-                if row['schema'] != 1 or row['code_sha256'] != version:
+                if row['schema'] != 1 or row['code_sha256'] not in {version}|LEGACY_CODE_SHA256:
                     raise ValueError('risk source version mismatch')
                 if latest and row['generated_at'] < latest['generated_at']:
                     raise ValueError('risk history clock regression')

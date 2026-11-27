@@ -246,6 +246,23 @@ class RiskBaselineTests(unittest.TestCase):
                 self.store.replay()
         self.assertEqual(self.observe().high_water_equity_usd, Decimal('10049.98'))
 
+    def test_exact_historical_risk_code_fingerprint_replays(self):
+        self.observe()
+        self.marked('2026-10-23T15:00:00+00:00')
+        historical = '485e61e4282c718b3b1626af36a274b1c4ac0f153c4a8f34c53726a90182ff5e'
+        original_append = self.store.archive.append
+        def append_historical(row):
+            row['code_sha256'] = historical
+            return original_append(row)
+        self.marked('2026-10-23T15:01:00+00:00')
+        self.store.archive.append = append_historical
+        try:
+            value = self.observe()
+        finally:
+            self.store.archive.append = original_append
+        self.assertEqual(self.store.replay(), value)
+        self.assertIn(historical, self.m.LEGACY_CODE_SHA256)
+
     def test_corrupt_or_missing_history_is_not_a_new_normal_baseline(self):
         self.observe()
         with closing(sqlite3.connect(self.path)) as db:

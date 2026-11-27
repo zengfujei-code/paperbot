@@ -87,6 +87,119 @@ class ReviewQueueTests(unittest.TestCase):
         with self.assertRaises(self.m.ReviewQueueError):
             store.advance(expected_cursor=cursor.cursor_sequence,review=recent[1],head=head)
 
+    def test_out_of_order_consumption_never_skips_an_earlier_review(self):
+        initial=self.m.model_review_head(self.archive)
+        store=self.m.ReviewCursorStore(self.root/'cursor.sqlite')
+        cursor=store.initialize(initial)
+        self.append_reviews(3)
+        pending=self.m.pending_model_reviews(self.archive,after_sequence=cursor.cursor_sequence).reviews
+        self.assertEqual(len(pending),3)
+        # Consume the third review first, as a held-position sell would be.
+        batch=self.m.pending_model_reviews(self.archive,after_sequence=cursor.cursor_sequence)
+        store.advance(expected_cursor=cursor.cursor_sequence,review=pending[2],head=batch.head)
+        state=store.state()
+        self.assertEqual(state.cursor_sequence,cursor.cursor_sequence)
+        self.assertIn((pending[2].sequence,pending[2].identity),state.consumed_reviews)
+        still_pending=self.m.pending_model_reviews_after_cursor(
+            self.archive,cursor=store,limit=8).reviews
+        self.assertEqual([item.identity for item in still_pending],
+            [pending[0].identity,pending[1].identity])
+
+    def test_consumed_prefix_advances_and_completed_history_is_pruned(self):
+        initial=self.m.model_review_head(self.archive)
+        store=self.m.ReviewCursorStore(self.root/'cursor.sqlite')
+        cursor=store.initialize(initial)
+        self.append_reviews(3)
+        batch=self.m.pending_model_reviews(self.archive,after_sequence=cursor.cursor_sequence)
+        cursor=store.advance(expected_cursor=cursor.cursor_sequence,
+            review=batch.reviews[0],head=batch.head)
+        cursor=store.advance(expected_cursor=cursor.cursor_sequence,
+            review=batch.reviews[1],head=batch.head)
+        cursor=store.advance(expected_cursor=cursor.cursor_sequence,
+            review=batch.reviews[2],head=batch.head)
+        self.assertEqual(cursor.cursor_sequence,batch.head.sequence)
+        self.assertEqual(cursor.consumed_reviews,())
+
+    def test_head_growth_is_accepted_and_consumed_review_cannot_repeat(self):
+        initial=self.m.model_review_head(self.archive)
+        store=self.m.ReviewCursorStore(self.root/'cursor.sqlite')
+        cursor=store.initialize(initial)
+        self.append_reviews(1)
+        first=self.m.pending_model_reviews(self.archive,after_sequence=cursor.cursor_sequence)
+        advanced=store.advance(expected_cursor=cursor.cursor_sequence,review=first.reviews[0],head=first.head)
+        self.assertGreater(advanced.observed_head.sequence,initial.sequence)
+        with self.assertRaises(self.m.ReviewQueueError):
+            store.advance(expected_cursor=advanced.cursor_sequence,review=first.reviews[0],head=first.head)
+
+    def test_existing_six_column_cursor_is_read_and_upgraded_only_when_advanced(self):
+        initial=self.m.model_review_head(self.archive)
+        path=self.root/'legacy-cursor.sqlite'
+        updated=1.0
+        body=dict(version=1,cursor_sequence=initial.sequence,head_sequence=initial.sequence,
+            head_digest=initial.digest,updated_at=updated)
+        digest=self.m._digest(body)
+        with closing(sqlite3.connect(path)) as database:
+            database.execute('CREATE TABLE state(version INTEGER,cursor_sequence INTEGER,'
+                'head_sequence INTEGER,head_digest TEXT,updated_at REAL,digest TEXT)')
+            database.execute('INSERT INTO state VALUES(?,?,?,?,?,?)',(1,initial.sequence,initial.sequence,
+                initial.digest,updated,digest))
+            database.commit()
+        store=self.m.ReviewCursorStore(path)
+        state=store.state()
+        self.assertEqual(state.cursor_sequence,initial.sequence)
+        self.assertEqual(state.consumed_reviews,())
+        self.append_reviews(1)
+        batch=self.m.pending_model_reviews(self.archive,after_sequence=state.cursor_sequence)
+        advanced=store.advance(expected_cursor=state.cursor_sequence,review=batch.reviews[0],head=batch.head)
+        self.assertEqual(advanced.cursor_sequence,batch.reviews[0].sequence)
+        with closing(sqlite3.connect(path)) as database:
+            columns=tuple(row[1] for row in database.execute('PRAGMA table_info(state)'))
+        self.assertEqual(columns,('version','cursor_sequence','head_sequence','head_digest','updated_at',
+            'digest','consumed_reviews'))
+
+    def test_tampered_legacy_cursor_is_not_migrated(self):
+        initial=self.m.model_review_head(self.archive)
+        path=self.root/'legacy-tampered.sqlite'
+        updated=1.0
+        body=dict(version=1,cursor_sequence=initial.sequence,head_sequence=initial.sequence,
+            head_digest=initial.digest,updated_at=updated)
+        with closing(sqlite3.connect(path)) as database:
+            database.execute('CREATE TABLE state(version INTEGER,cursor_sequence INTEGER,'
+                'head_sequence INTEGER,head_digest TEXT,updated_at REAL,digest TEXT)')
+            database.execute('INSERT INTO state VALUES(?,?,?,?,?,?)',(1,initial.sequence,initial.sequence,
+                initial.digest,updated,'f'*64))
+            database.commit()
+        store=self.m.ReviewCursorStore(path)
+        with self.assertRaises(self.m.ReviewQueueError):
+            store.state()
+        with closing(sqlite3.connect(path)) as database:
+            columns=tuple(row[1] for row in database.execute('PRAGMA table_info(state)'))
+        self.assertEqual(columns,('version','cursor_sequence','head_sequence','head_digest','updated_at',
+            'digest'))
+
+    def test_legacy_cursor_migration_rolls_back_when_cas_fails(self):
+        initial=self.m.model_review_head(self.archive)
+        path=self.root/'legacy-rollback.sqlite'
+        updated=1.0
+        body=dict(version=1,cursor_sequence=initial.sequence,head_sequence=initial.sequence,
+            head_digest=initial.digest,updated_at=updated)
+        with closing(sqlite3.connect(path)) as database:
+            database.execute('CREATE TABLE state(version INTEGER,cursor_sequence INTEGER,'
+                'head_sequence INTEGER,head_digest TEXT,updated_at REAL,digest TEXT)')
+            database.execute('INSERT INTO state VALUES(?,?,?,?,?,?)',(1,initial.sequence,initial.sequence,
+                initial.digest,updated,self.m._digest(body)))
+            database.commit()
+        store=self.m.ReviewCursorStore(path)
+        self.append_reviews(1)
+        batch=self.m.pending_model_reviews(self.archive,after_sequence=initial.sequence)
+        with self.assertRaises(self.m.ReviewQueueError):
+            store.advance(expected_cursor=initial.sequence-1,review=batch.reviews[0],head=batch.head)
+        with closing(sqlite3.connect(path)) as database:
+            columns=tuple(row[1] for row in database.execute('PRAGMA table_info(state)'))
+        self.assertEqual(columns,('version','cursor_sequence','head_sequence','head_digest','updated_at',
+            'digest'))
+        self.assertEqual(store.state().cursor_sequence,initial.sequence)
+
     def test_cursor_detects_head_regression_prefix_change_and_row_tampering(self):
         initial=self.m.model_review_head(self.archive)
         store=self.m.ReviewCursorStore(self.root/'cursor.sqlite')

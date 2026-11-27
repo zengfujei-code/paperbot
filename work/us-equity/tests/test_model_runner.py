@@ -43,6 +43,8 @@ class ModelRunnerTests(unittest.TestCase):
         self.assertEqual(self.m.replay_review(records[1],source)['reason'],result['decisions'][0]['reason'])
         legacy=dict(records[1]);legacy['code_sha256']=next(iter(self.m.LEGACY_CODE_SHA256))
         self.assertEqual(self.m.replay_review(legacy,source)['reason'],result['decisions'][0]['reason'])
+        exact=dict(records[1]);exact['code_sha256']='fd6dc6f2892f5d42719bb5933efeeb96d163d92f4eaf77a9721ec4cb597f2117'
+        self.assertEqual(self.m.replay_review(exact,source)['reason'],result['decisions'][0]['reason'])
         records[1]['request']['max_tokens']=500
         with self.assertRaises(ValueError): self.m.replay_review(records[1],source)
 

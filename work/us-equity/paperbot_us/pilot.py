@@ -26,7 +26,8 @@ from .native_risk_view import prepare_native_risk_view
 from .orders import ACTIVE,OrderLedger,_hash,_json,_base,_ts
 from .replay_bridge import regular_bytes,strict_json
 from .review_queue import (ArchivePosition,ReviewBatch,ReviewCursorStore,ReviewQueueError,
-    ReviewCursor,ReviewReference,model_review_head,pending_model_reviews)
+    ReviewCursor,ReviewCursorState,ReviewReference,model_review_head,
+    pending_model_reviews,pending_model_reviews_after_cursor)
 from .risk import Quote,RiskLimits,RiskState,OrderIntent,_identity
 from .runner import _exclusive
 
@@ -195,11 +196,14 @@ class PilotCoordinator:
                 if not self.review_cursor.path.exists() and not self.review_cursor.path.is_symlink():
                     if opening:
                         raise PilotError('review_cursor_uninitialized')
-                    return self.review_cursor.initialize(head)
+                    state=self.review_cursor.initialize(head)
+                    return ReviewCursor(state.cursor_sequence,state.observed_head,state.updated_at)
                 if self.review_cursor.path.is_symlink():
                     raise PilotError('review_cursor_unavailable')
                 try:
-                    return self.review_cursor.read(current_head=head)
+                    state=self.review_cursor.state()
+                    state.verify_head(head)
+                    return ReviewCursor(state.cursor_sequence,state.observed_head,state.updated_at)
                 except ReviewQueueError:
                     raise PilotError('review_cursor_unavailable') from None
             # Existing callers may pass an already pinned cursor. It is immutable
@@ -210,6 +214,37 @@ class PilotCoordinator:
                         and self.review_cursor.observed_head.digest!=head.digest)):
                 raise PilotError('review_cursor_unavailable')
             return self.review_cursor
+        except PilotError:
+            raise
+        except ReviewQueueError:
+            raise PilotError('review_queue_unavailable') from None
+        except Exception:
+            raise PilotError('review_cursor_unavailable') from None
+
+    def _review_state(self,*,opening):
+        try:
+            head=model_review_head(self.sources.model_archive)
+            if type(self.review_cursor) is ReviewCursorStore:
+                if not self.review_cursor.path.exists() and not self.review_cursor.path.is_symlink():
+                    if opening:
+                        raise PilotError('review_cursor_uninitialized')
+                    return self.review_cursor.initialize(head)
+                if self.review_cursor.path.is_symlink():
+                    raise PilotError('review_cursor_unavailable')
+                try:
+                    state=self.review_cursor.state()
+                    state.verify_head(head)
+                    return state
+                except ReviewQueueError:
+                    raise PilotError('review_cursor_unavailable') from None
+            if type(self.review_cursor) is ReviewCursorState:
+                self.review_cursor.verify_head(head)
+                return self.review_cursor
+            if type(self.review_cursor) is not ReviewCursor:
+                raise PilotError('review_cursor_unavailable')
+            self.review_cursor.verify_head(head)
+            return ReviewCursorState(self.review_cursor.cursor_sequence,
+                self.review_cursor.observed_head,self.review_cursor.updated_at,())
         except PilotError:
             raise
         except ReviewQueueError:
@@ -250,19 +285,39 @@ class PilotCoordinator:
 
     def _next_review(self,*,opening,cycle):
         try:
-            cursor=self._review_cursor(opening=opening)
-            batch=pending_model_reviews(self.sources.model_archive,
-                after_sequence=cursor.cursor_sequence,limit=REVIEW_BATCH_LIMIT)
+            state=self._review_state(opening=opening)
+            if type(self.review_cursor) is ReviewCursorStore:
+                batch=pending_model_reviews_after_cursor(self.sources.model_archive,
+                    cursor=self.review_cursor,limit=REVIEW_BATCH_LIMIT)
+            elif type(self.review_cursor) is ReviewCursorState:
+                partial=pending_model_reviews(self.sources.model_archive,
+                    after_sequence=state.cursor_sequence,limit=REVIEW_BATCH_LIMIT)
+                pending=tuple(review for review in partial.reviews
+                    if not state.is_consumed(review))
+                batch=ReviewBatch(state.cursor_sequence,partial.head,pending)
+            else:
+                reviews=[]
+                after=state.cursor_sequence
+                while len(reviews)<REVIEW_BATCH_LIMIT:
+                    partial=pending_model_reviews(self.sources.model_archive,
+                        after_sequence=after,limit=REVIEW_BATCH_LIMIT-len(reviews))
+                    if not partial.reviews:
+                        batch=ReviewBatch(state.cursor_sequence,partial.head,tuple(reviews))
+                        break
+                    reviews.extend(partial.reviews)
+                    after=partial.reviews[-1].sequence
+                else:
+                    batch=ReviewBatch(state.cursor_sequence,partial.head,tuple(reviews))
             self.review_backlog=len(batch.reviews)>1
             if self.result is not None:
-                self.result.update(review_cursor_sequence=cursor.cursor_sequence,
+                self.result.update(review_cursor_sequence=state.cursor_sequence,
                     review_head_sequence=batch.head.sequence,review_backlog=self.review_backlog)
             if not batch.reviews:
                 self.review_observation=None
                 return None,None,batch
             selected=self._review_priority(batch.reviews)
             source=self._verified_review(selected,batch.head)
-            self.review_observation=dict(cursor_sequence=cursor.cursor_sequence,
+            self.review_observation=dict(cursor_sequence=state.cursor_sequence,
                 head_sequence=batch.head.sequence,review_sequence=selected.sequence,
                 review_digest=selected.identity,backlog=self.review_backlog)
             return source,selected,batch
@@ -274,10 +329,16 @@ class PilotCoordinator:
     def _refresh_review_report(self):
         if self.result is None:
             return
+        if (type(self.review_cursor) is ReviewCursorStore
+                and not self.review_cursor.path.exists()
+                and not self.review_cursor.path.is_symlink()):
+            # Reporting must never turn an open-market cursor failure into a
+            # silent initialization that skips the unconsumed backlog.
+            return
         try:
-            cursor=self._review_cursor(opening=False)
-            self.result.update(review_cursor_sequence=cursor.cursor_sequence,
-                review_head_sequence=cursor.observed_head.sequence,review_backlog=self.review_backlog)
+            state=self._review_state(opening=False)
+            self.result.update(review_cursor_sequence=state.cursor_sequence,
+                review_head_sequence=state.observed_head.sequence,review_backlog=self.review_backlog)
         except PilotError:
             pass
 
@@ -292,13 +353,29 @@ class PilotCoordinator:
                 or self.review_observation.get('head_sequence')!=batch.head.sequence):
             raise PilotError('review_queue_contract')
         try:
+            advanced=None
             if type(self.review_cursor) is ReviewCursorStore:
-                self.review_cursor.advance(expected_cursor=self.review_observation['cursor_sequence'],
+                advanced=self.review_cursor.advance(expected_cursor=self.review_observation['cursor_sequence'],
                     review=review,head=batch.head)
+            elif type(self.review_cursor) is ReviewCursorState:
+                pinned=self.review_cursor
+                if pinned.cursor_sequence!=self.review_observation['cursor_sequence']:
+                    raise PilotError('review_cursor_unavailable')
+                advanced=pinned.advanced(review,batch.head)
+                self.review_cursor=advanced
+            else:
+                pinned=self.review_cursor
+                if (pinned.cursor_sequence!=self.review_observation['cursor_sequence']
+                        or pinned.observed_head.sequence!=self.review_observation['head_sequence']
+                        or review.sequence!=pinned.cursor_sequence+1):
+                    raise PilotError('review_cursor_unavailable')
+                advanced=pinned.advanced(review,batch.head)
+                self.review_cursor=ReviewCursor(advanced.cursor_sequence,advanced.observed_head,
+                    advanced.updated_at)
             self.review_backlog=len(batch.reviews)>1
             self.review_observation=None
             if self.result is not None:
-                self.result.update(review_cursor_sequence=review.sequence,
+                self.result.update(review_cursor_sequence=advanced.cursor_sequence,
                     review_head_sequence=batch.head.sequence,review_backlog=self.review_backlog)
         except Exception:
             raise PilotError('review_cursor_unavailable') from None
