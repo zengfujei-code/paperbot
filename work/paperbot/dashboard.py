@@ -966,7 +966,7 @@ function paintCompany(symbol) {
   else source.removeAttribute('href');
 }
 const actionLabels = {buy:'倾向买入',sell:'倾向卖出',hold:'观望'};
-const vetoLabels = {strategy_not_accepted:'策略尚待验收',execution_not_enabled:'分析流程无执行权限',
+const vetoLabels = {strategy_not_accepted:'策略尚待验收',execution_not_enabled:'AI 服务不直接下单',
   model_outside_candidate:'模型建议超出量化候选',model_not_configured:'量化观察独立运行'};
 const modelStates = {reviewed:'已生成复核记录',waiting_for_new_bar:'等待新一根有效 K 线',
   market_closed:'休市 · 定期复核暂停',input_unavailable:'行情不足或过期',
@@ -1203,7 +1203,8 @@ function paint(d) {
   const usableDetails = d.details_ok === true;
   const scan = d.scan || {};
   text('state',d.system_status || '状态暂时不可用');
-  text('executionMode',d.execution_enabled===true ? '模拟执行中' : '只读观察');
+  const marketClosed = d.pilot_status === 'market_closed' || /休市/.test(d.system_status || '');
+  text('executionMode',d.execution_enabled!==true ? '只读观察' : marketClosed ? '模拟已授权｜休市' : '模拟执行已授权');
   $('statusStrip').dataset.health = current ? 'ok' : 'warning';
   text('updated','账户记录 ' + timestamp(d.account_observed_at || d.observed_at) + ' · 每 10 秒更新');
   text('started','运行起点 ' + timestamp(d.paper_started_at || d.observing_started_at));
