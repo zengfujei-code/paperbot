@@ -162,7 +162,8 @@ class PilotCoordinator:
             execution_enabled=True,formal_strategy_accepted=False,live_authorized=False,
             accounting_ok=False,cash_usd=None,equity_usd=None,profit_usd=None,return_pct=None,
             positions_count=None,open_orders_count=None,holdings=[],recent_trades=[],
-            entries_paused=None,orders_halted=None,started_at=None)
+            entries_paused=None,orders_halted=None,started_at=None,
+            max_daily_entries=self.policy.policy.max_daily_entries)
         try:
             c=self.controls.read(now=now);report.update(entries_paused=c.pause_entries,orders_halted=c.halt_orders)
             approval=self.authorization.verify(policy=self.policy,limits=self.limits,now=now,allow_expired=True)
