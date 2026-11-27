@@ -142,7 +142,7 @@ class USStatusTests(unittest.TestCase):
 
     def model_value(self):
         return dict(schema=1,mode='paper',phase='model_assistance',execution_enabled=False,
-            generated_at=self.now-1,status='reviewed',attempts_today=1,daily_limit=60,hourly_limit=20,
+            generated_at=self.now-1,status='reviewed',attempts_today=1,daily_limit=500,hourly_limit=20,
             min_interval_seconds=60,audit_sha256='a'*64,PRIVATE='do not publish',decisions=[dict(
                 symbol='AAPL',bar_ends_at=self.now-7200,reviewed_at=self.now-2,context='historical_review',
                 input_current_at_review=False,signal_usable=False,action='hold',reason='量价尚未确认，继续观望。',
@@ -159,7 +159,7 @@ class USStatusTests(unittest.TestCase):
     def test_model_projection_rejects_secrets_staleness_controls_and_invalid_json(self):
         import dashboard
         self.assertTrue(hasattr(dashboard,'read_us_model'),'model projection reader required')
-        for change in (dict(generated_at=self.now-76),dict(execution_enabled=True),dict(attempts_today=61)):
+        for change in (dict(generated_at=self.now-76),dict(execution_enabled=True),dict(attempts_today=501)):
             self.path.write_text(json.dumps({**self.model_value(),**change}),encoding='utf-8')
             self.assertEqual(dashboard.read_us_model(self.path,now=self.now)['decisions'],[])
         for field,value in (('reason','sk-'+'a'*32),('model','sk-'+'a'*32),('signal_usable',True),('final_action','buy')):

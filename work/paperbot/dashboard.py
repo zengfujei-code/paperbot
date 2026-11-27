@@ -352,7 +352,7 @@ def read_us_analysis(path: Path = US_ANALYSIS_PATH, *, now: float | None = None,
 def read_us_model(path: Path = US_MODEL_PATH, *, now: float | None = None):
     now=time.time() if now is None else now
     fallback=dict(status='unavailable',generated_at=None,decisions=[],execution_enabled=False,
-                  attempts_today=None,daily_limit=60)
+                  attempts_today=None,daily_limit=500)
     try:
         if path.is_symlink(): return fallback
         with path.open('rb') as handle: raw=handle.read(16385)
@@ -370,8 +370,8 @@ def read_us_model(path: Path = US_MODEL_PATH, *, now: float | None = None):
                   'budget_exhausted','model_unavailable')
         if (value.get('schema')!=1 or value.get('mode')!='paper' or value.get('phase')!='model_assistance'
                 or value.get('execution_enabled') is not False or at is None or not 0<=now-at<=75
-                or value.get('status') not in statuses or type(count) is not int or not 0<=count<=60
-                or value.get('daily_limit')!=60 or value.get('hourly_limit')!=20 or value.get('min_interval_seconds')!=60
+                or value.get('status') not in statuses or type(count) is not int or not 0<=count<=500
+                or value.get('daily_limit')!=500 or value.get('hourly_limit')!=20 or value.get('min_interval_seconds')!=60
                 or not isinstance(rows,list) or len(rows)>3): return fallback
         digest=value.get('audit_sha256')
         if rows and (not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest)): return fallback
@@ -396,7 +396,7 @@ def read_us_model(path: Path = US_MODEL_PATH, *, now: float | None = None):
                 final_action='hold',vetoes=list(vetoes)))
         if len({r['symbol'] for r in clean})!=len(clean): return fallback
         return dict(status=value['status'],generated_at=at,decisions=clean,execution_enabled=False,
-                    attempts_today=count,daily_limit=60)
+                    attempts_today=count,daily_limit=500)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError): return fallback
 
 
