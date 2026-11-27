@@ -42,6 +42,9 @@ LEGACY_CODE_SHA256=frozenset({
     '485e61e4282c718b3b1626af36a274b1c4ac0f153c4a8f34c53726a90182ff5e',
     # The paper pilot's deployed epoch before the pinned review bridge.
     '520948d5abf02c4d1ba0da8eea1adc3e00e18cc1c2d7f0d4c9aafda5cc1e3f45',
+    # Exact epoch observed in the current paper account before this source
+    # alignment. Unknown fingerprints remain rejected.
+    'd228c55066138418c8690f2a26bc8304ab77ddd21be2e567023d400c31194380',
 })
 
 

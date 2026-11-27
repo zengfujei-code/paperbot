@@ -263,6 +263,26 @@ class RiskBaselineTests(unittest.TestCase):
         self.assertEqual(self.store.replay(), value)
         self.assertIn(historical, self.m.LEGACY_CODE_SHA256)
 
+    def test_current_paper_risk_fingerprint_replays_but_unknown_remains_rejected(self):
+        self.observe()
+        self.marked('2026-10-23T15:00:00+00:00')
+        current = 'd228c55066138418c8690f2a26bc8304ab77ddd21be2e567023d400c31194380'
+        original_append = self.store.archive.append
+        def append_current(row):
+            row['code_sha256'] = current
+            return original_append(row)
+        self.marked('2026-10-23T15:01:00+00:00')
+        self.store.archive.append = append_current
+        try:
+            value = self.observe()
+        finally:
+            self.store.archive.append = original_append
+        self.assertEqual(self.store.replay(), value)
+        self.assertIn(current, self.m.LEGACY_CODE_SHA256)
+        with patch.object(self.m, '_version', return_value='f' * 64):
+            with self.assertRaises(self.m.BaselineError):
+                self.store.replay()
+
     def test_corrupt_or_missing_history_is_not_a_new_normal_baseline(self):
         self.observe()
         with closing(sqlite3.connect(self.path)) as db:
