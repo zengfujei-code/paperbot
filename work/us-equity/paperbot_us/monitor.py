@@ -75,6 +75,45 @@ def _source_hash():
     return digest.hexdigest()
 
 
+def _pilot_account_matches(value,account):
+    """Bind a durable reconciled pilot snapshot to the current broker account.
+
+    The observer still cannot replay the pilot's private ledger.  It can,
+    however, independently prove that a fresh paper-broker account has exactly
+    the same exposure, cash, equity and order count as the pilot's last
+    reconciled snapshot.  Any discrepancy remains fail-closed.
+    """
+    try:
+        pilot_holdings=value.get('holdings')
+        broker_holdings=account.get('holdings')
+        if (value.get('positions_count')!=account.get('positions_count')
+                or value.get('open_orders_count')!=account.get('orders_count')
+                or not isinstance(pilot_holdings,list) or not isinstance(broker_holdings,list)):
+            return False
+        fields=('symbol','quantity','average_cost_usd')
+        normalized_pilot=[{name:row.get(name) for name in fields} for row in pilot_holdings]
+        normalized_broker=[{name:row.get(name) for name in fields} for row in broker_holdings]
+        if len(normalized_pilot)!=len(normalized_broker):return False
+        for left,right in zip(normalized_pilot,normalized_broker):
+            if left['symbol']!=right['symbol']:
+                return False
+            for name in ('quantity','average_cost_usd'):
+                if type(left[name]) not in (int,float) or type(right[name]) not in (int,float):
+                    return False
+                if abs(float(left[name])-float(right[name]))<1e-9:
+                    continue
+                return False
+        for name in ('cash_usd','equity_usd'):
+            left=value.get(name);right=account.get(name)
+            if type(left) not in (int,float,Decimal) or type(right) not in (int,float,Decimal):
+                return False
+            if abs(float(left)-float(right))>=.005:
+                return False
+        return True
+    except (TypeError,ValueError,OverflowError):
+        return False
+
+
 class AccountReader:
     def __init__(self,key,secret,*,transport=None,clock=None):
         if (not isinstance(key,str) or not re.fullmatch(r'PK[A-Za-z0-9]{14,510}',key)
@@ -242,6 +281,7 @@ def observe_once(*,reader,archive,publish,scan_archive,clock=None,pilot_snapshot
         # reconciled. It may reuse only a current pilot projection whose own
         # pinned ledger reconciliation passed within the same bounded window.
         pilot_ok=False
+        durable_pilot=False
         if pilot_snapshot is not None:
             try:
                 raw=Path(pilot_snapshot).absolute()
@@ -256,16 +296,30 @@ def observe_once(*,reader,archive,publish,scan_archive,clock=None,pilot_snapshot
                     and isinstance(value.get('reasons'),list)
                     and value.get('reasons')==['native_protection_out_of_session_exposure']
                     and 0<=now-float(value.get('generated_at'))<=75)
+                # During off-session periods the pilot deliberately checks the
+                # broker less frequently. A fresh observer may keep the page
+                # current only when its own complete account snapshot matches
+                # the pilot's last reconciled exposure and balances exactly.
+                durable_pilot=(value.get('schema')==1 and value.get('mode')=='paper'
+                    and value.get('status')=='reconciliation_pending'
+                    and value.get('accounting_ok') is True
+                    and value.get('account_snapshot_current') is True
+                    and value.get('execution_enabled') is False
+                    and isinstance(value.get('reasons'),list)
+                    and value.get('reasons')==['native_protection_out_of_session_exposure']
+                    and 0<=now-float(value.get('generated_at'))<=1800
+                    and fresh and not account['blocked']
+                    and _pilot_account_matches(value,account))
             except Exception:
-                pilot_ok=False
+                pilot_ok=False;durable_pilot=False
         empty_baseline=(not account['blocked'] and account['cash_usd']==account['equity_usd']==10000
             and account['positions_count']==account['orders_count']==0 and fresh
             and not account['recent_trades'] and not account['history_window_limited'])
-        valid=empty_baseline or pilot_ok
+        valid=empty_baseline or pilot_ok or durable_pilot
         report.update(accounting_ok=valid,status='observing' if valid else 'account_unreconciled')
         if empty_baseline:
             report.update(equity_usd=10000,cash_usd=10000,profit_usd=0,return_pct=0)
-        elif pilot_ok:
+        elif pilot_ok or durable_pilot:
             # Exposure and P&L remain authoritative only in the pilot projection.
             report.update(equity_usd=float(value['equity_usd']),cash_usd=float(value['cash_usd']),
                 profit_usd=float(value['profit_usd']),return_pct=float(value['return_pct']))

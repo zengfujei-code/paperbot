@@ -182,5 +182,54 @@ class ObservationTests(unittest.TestCase):
         result=self.run_once(pilot_snapshot=pilot)
         self.assertFalse(result['accounting_ok']);self.assertEqual(result['status'],'account_unreconciled')
 
+    def test_fresh_broker_can_confirm_durable_off_session_pilot_snapshot(self):
+        self.account.update(cash='9256.17',equity='10119.69')
+        self.positions=[dict(asset_class='us_equity',symbol='TIMB',side='long',qty='42',
+            avg_entry_price='17.71',current_price='20.56',unrealized_pl='119.70')]
+        self.orders=[dict(id='PRIVATE_STOP')]
+        pilot=self.root/'pilot.json'
+        pilot.write_text(json.dumps(dict(
+            schema=1,mode='paper',status='reconciliation_pending',accounting_ok=True,
+            account_snapshot_current=True,execution_enabled=False,
+            reasons=['native_protection_out_of_session_exposure'],
+            generated_at=self.now.timestamp()-900,equity_usd=10119.69,cash_usd=9256.17,
+            profit_usd=119.69,return_pct=1.1969,positions_count=1,open_orders_count=1,
+            holdings=[dict(symbol='TIMB',quantity=42,average_cost_usd=17.71,
+                           reference_price_usd=20.56,unrealized_usd=119.70)])))
+        result=self.run_once(pilot_snapshot=pilot)
+        self.assertTrue(result['accounting_ok'])
+        self.assertEqual(result['status'],'observing')
+        self.assertEqual(result['profit_usd'],119.69)
+        self.assertEqual(result['open_orders_count'],1)
+        self.assertNotIn('PRIVATE',json.dumps(result))
+
+    def test_durable_pilot_projection_requires_exact_current_account_match(self):
+        self.account.update(cash='9256.17',equity='10119.69')
+        self.positions=[dict(asset_class='us_equity',symbol='TIMB',side='long',qty='42',
+            avg_entry_price='17.71',current_price='20.56',unrealized_pl='119.70')]
+        self.orders=[dict(id='PRIVATE_STOP')]
+        base=dict(schema=1,mode='paper',status='reconciliation_pending',accounting_ok=True,
+            account_snapshot_current=True,execution_enabled=False,
+            reasons=['native_protection_out_of_session_exposure'],
+            generated_at=self.now.timestamp()-900,equity_usd=10119.69,cash_usd=9256.17,
+            profit_usd=119.69,return_pct=1.1969,positions_count=1,open_orders_count=1,
+            holdings=[dict(symbol='TIMB',quantity=42,average_cost_usd=17.71,
+                           reference_price_usd=20.56,unrealized_usd=119.70)])
+        pilot=self.root/'pilot.json'
+        for change in (
+                dict(positions_count=0),
+                dict(open_orders_count=0),
+                dict(cash_usd=9256.18),
+                dict(equity_usd=10119.70),
+                dict(holdings=[dict(base['holdings'][0],quantity=41)]),
+                dict(holdings=[dict(base['holdings'][0],average_cost_usd=17.72)]),
+                dict(generated_at=self.now.timestamp()-1801)):
+            with self.subTest(change=change):
+                pilot.write_text(json.dumps({**base,**change}))
+                result=self.run_once(pilot_snapshot=pilot)
+                self.assertFalse(result['accounting_ok'])
+                self.assertEqual(result['status'],'account_unreconciled')
+                self.assertIsNone(result['profit_usd'])
+
 
 if __name__=='__main__': unittest.main()
