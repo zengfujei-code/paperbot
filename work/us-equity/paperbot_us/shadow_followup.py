@@ -18,6 +18,8 @@ from .monitor import MonitorError, ObservationArchive, _hash, _json, _publish
 from .quant import Indicators
 from .runner import _exclusive, _save_json
 from .shadow import AGGRESSIVE_MAX_ANALYSIS_SYMBOLS, AGGRESSIVE_RESEARCH_POLICY, _summary, replay_decision
+from .shadow_regimes import COST_TIERS, MAX_HISTORY_DAYS, METHOD as REGIME_METHOD
+from .shadow_regimes import choose as choose_regime, fit as fit_regimes
 
 
 MARK_INTERVAL = timedelta(minutes=15)
@@ -93,7 +95,7 @@ def _calendar(value):
     return Calendar(sessions,start=value['start'],end=value['end'])
 
 
-def _plan(source, analysis, now):
+def _plan(source, analysis, directory, now):
     view = _read(analysis)
     if (view['mode']!='paper' or view['phase']!='shadow' or view['execution_enabled'] is not False):
         raise ValueError('paper_shadow_source_required')
@@ -121,10 +123,12 @@ def _plan(source, analysis, now):
         if not 0<=(now-last.ends).total_seconds()<=1020:
             continue
         quantity = _quantity(last.close,last.volume)
+        features = Indicators(**replayed['features'])
         trials.append(dict(symbol=record['symbol'], source_identity=record['identity'],source_sha256=seal,
             signal_at=record['generated_at'], signal_anchor_ends_at=last.ends.isoformat(),
             signal_anchor_close_usd=last.close, signal_anchor_volume_shares=last.volume, quantity=quantity,
-            reference=ReferencePolicy().action(Indicators(**replayed['features']),False)=='buy',
+            volatility_15m_fraction=features.volatility_15m_fraction,
+            reference=ReferencePolicy().action(features,False)=='buy',
             aggressive=replayed['entry_candidate']))
     if not trials:
         return None
@@ -133,7 +137,12 @@ def _plan(source, analysis, now):
     target = session.opens + (((now-session.opens)//MARK_INTERVAL)+1)*MARK_INTERVAL
     if target-now<timedelta(seconds=20) or target+MARK_INTERVAL>session.closes:
         return None
-    return dict(schema=1, method=METHOD, settings=SETTINGS, source_audit_sha256=view['audit_sha256'],
+    fitted = _session_fit(directory,session)
+    for trial in trials:
+        trial['regime'],trial['regime_policy'] = choose_regime(
+            fitted['content']['model'],trial['volatility_15m_fraction'])
+    return dict(schema=2, method=METHOD, settings=SETTINGS, source_audit_sha256=view['audit_sha256'],
+                regime_fit_sha256=fitted['sha256'],
                 planned_at=now.timestamp(), target_at=target.timestamp(), session_day=session.day.isoformat(),
                 opens=session.opens.isoformat(), closes=session.closes.isoformat(), trials=trials)
 
@@ -157,13 +166,19 @@ def _quantity(anchor, volume):
 def _check_plan(plan, path):
     session, target = _session(plan), _at(plan['target_at'])
     symbols = [t['symbol'] for t in plan['trials']]
-    if (plan['schema']!=1 or plan['method']!=METHOD or plan['settings']!=SETTINGS
+    if (type(plan['schema']) is not int or plan['schema'] not in (1,2)
+            or plan['method']!=METHOD or plan['settings']!=SETTINGS
             or not session.opens<=_at(plan['planned_at'])<target or target+MARK_INTERVAL>session.closes
             or (target-session.opens)%MARK_INTERVAL or path.parent.name!=plan['session_day']
             or path.name!=str(int(plan['target_at']))+'.plan.json'
             or not 1<=len(symbols)==len(set(symbols))<=AGGRESSIVE_MAX_ANALYSIS_SYMBOLS
             or EXCLUDED_RESEARCH_SYMBOLS.intersection(symbols)):
         raise ValueError('invalid_shadow_followup_plan')
+    fitted = None
+    if plan['schema']==2:
+        fitted = _read_session_fit(path.parent,session)
+        if fitted['sha256']!=plan['regime_fit_sha256']:
+            raise ValueError('shadow_regime_fit_mismatch')
     for trial in plan['trials']:
         if (not isinstance(trial['symbol'],str) or not re.fullmatch(r'[A-Z][A-Z0-9.\-/]{0,19}',trial['symbol'])
                 or type(trial['quantity']) is not int
@@ -171,6 +186,10 @@ def _check_plan(plan, path):
                 or not utc_time(trial['signal_anchor_ends_at'])<=_at(trial['signal_at'])<=_at(plan['planned_at'])
                 or any(type(trial[policy]) is not bool for policy in POLICIES)):
             raise ValueError('invalid_shadow_followup_trial')
+        if fitted is not None:
+            expected = choose_regime(fitted['content']['model'],trial['volatility_15m_fraction'])
+            if (trial['regime'],trial['regime_policy'])!=expected:
+                raise ValueError('shadow_regime_choice_mismatch')
 
 
 def _mark(plan, trial, bar):
@@ -192,8 +211,11 @@ def _mark(plan, trial, bar):
         commission = commission_in+commission_out
         slippage = slippage_in+slippage_out
         scenarios[name] = dict(cost_usd=float(commission+slippage),net_pnl_usd=float(gross-commission-slippage))
-    return dict(symbol=trial['symbol'],status='priced',shares=size,open_usd=bar.open,close_usd=bar.close,
-                reference=trial['reference'],aggressive=trial['aggressive'],scenarios=scenarios)
+    result = dict(symbol=trial['symbol'],status='priced',shares=size,open_usd=bar.open,close_usd=bar.close,
+                  reference=trial['reference'],aggressive=trial['aggressive'],scenarios=scenarios)
+    if plan['schema']==2:
+        result.update(regime=trial['regime'],state_conditioned=trial[trial['regime_policy']])
+    return result
 
 
 def _confirm(path, sealed, now):
@@ -228,6 +250,30 @@ def _prices(rows, plan, no_later_than):
     return prices
 
 
+def _verified_result(sealed, result, at, confirmation_sha):
+    plan = sealed['content']
+    target = _at(plan['target_at'])
+    end = target+MARK_INTERVAL
+    observed = _at(result['settled_at'])
+    if (result['plan_sha256']!=sealed['sha256'] or result['confirmation_sha256']!=confirmation_sha
+            or result['session_day']!=plan['session_day'] or not end<=observed<=at
+            or not confirmation_sha and result['price_bars']):
+        raise ValueError('shadow_result_plan_mismatch')
+    prices = _prices(result['price_bars'],plan,min(end+MAX_RECEIPT_DELAY,observed))
+    if result['trials']!=[_mark(plan,trial,prices.get(trial['symbol'])) for trial in plan['trials']]:
+        raise ValueError('shadow_result_replay_mismatch')
+    return result
+
+
+def _observe_result(path, saved, clock):
+    if path.exists() or path.is_symlink():
+        return
+    observed = utc_time(clock()).timestamp()
+    if observed<saved['content']['settled_at']:
+        raise ValueError('shadow_result_clock_regressed')
+    _seal(path,dict(result_sha256=saved['sha256'],committed_at=observed))
+
+
 def _settle(*, client, path, sealed, at, clock):
     plan = sealed['content']
     _check_plan(plan,path)
@@ -237,14 +283,12 @@ def _settle(*, client, path, sealed, at, clock):
     confirmation = _confirm(path.with_name(stem+'.receipt.json'),sealed,at)
     confirmation_sha = confirmation['sha256'] if confirmation else None
     result_path = path.with_name(stem+'.result.json')
+    observation_path = path.with_name(stem+'.result-observed.json')
     if result_path.exists():
-        result = read_sealed(result_path)['content']
-        if (result['plan_sha256']!=sealed['sha256'] or result['confirmation_sha256']!=confirmation_sha
-                or not end<=_at(result['settled_at'])<=at or not confirmation and result['price_bars']):
-            raise ValueError('shadow_result_plan_mismatch')
-        prices = _prices(result['price_bars'],plan,min(deadline,_at(result['settled_at'])))
-        if result['trials']!=[_mark(plan,trial,prices.get(trial['symbol'])) for trial in plan['trials']]:
-            raise ValueError('shadow_result_replay_mismatch')
+        saved = read_sealed(result_path)
+        result = _verified_result(sealed,saved['content'],at,confirmation_sha)
+        if plan['schema']==2:
+            _observe_result(observation_path,saved,clock)
         return result
     if at<end:
         return None
@@ -282,25 +326,113 @@ def _settle(*, client, path, sealed, at, clock):
                   session_day=plan['session_day'],settled_at=at.timestamp(),
                   price_bars=[_price_payload(b) for b in prices.values()],
                   trials=[_mark(plan,trial,prices.get(trial['symbol'])) for trial in plan['trials']])
-    _seal(result_path,result)
+    saved = _seal(result_path,result)
+    if plan['schema']==2:
+        _observe_result(observation_path,saved,clock)
     return result
 
 
-def _report(at, pending, results, source_ready):
+def _read_session_fit(directory, session):
+    sealed = read_sealed(directory/'regime-fit.json')
+    record = sealed['content']
+    if (record['session_day']!=session.day.isoformat() or record['training_cutoff']!=session.opens.isoformat()
+            or record['model']['method']!=REGIME_METHOD):
+        raise ValueError('shadow_regime_session_mismatch')
+    return sealed
+
+
+def _training_day(directory, cutoff):
+    if directory.is_symlink():
+        raise ValueError('shadow_followup_session_link_refused')
+    paths = sorted(directory.glob('*.plan.json'))
+    if len(paths)>26:
+        raise ValueError('shadow_regime_cohort_budget')
+    evidence = []
+    samples = []
+    session = None
+    for path in paths:
+        sealed = read_sealed(path)
+        plan = sealed['content']
+        if plan['schema']==1:
+            continue
+        _check_plan(plan,path)
+        current = _session(plan)
+        if current.closes>=cutoff or (session is not None and current!=session):
+            return None
+        session = current
+        stem = path.name.split('.')[0]
+        result_path = path.with_name(stem+'.result.json')
+        observation_path = path.with_name(stem+'.result-observed.json')
+        if not result_path.exists() or not observation_path.exists():
+            return None
+        confirmation = _confirm(path.with_name(stem+'.receipt.json'),sealed,cutoff)
+        saved = read_sealed(result_path)
+        observation = read_sealed(observation_path)
+        observed = observation['content']
+        if (confirmation is None or observed['result_sha256']!=saved['sha256']
+                or not _at(saved['content']['settled_at'])<=_at(observed['committed_at'])<=cutoff):
+            return None
+        result = _verified_result(sealed,saved['content'],cutoff,confirmation['sha256'])
+        evidence.append((sealed['sha256'],confirmation['sha256'],saved['sha256'],observation['sha256']))
+        for trial, mark in zip(plan['trials'],result['trials']):
+            delta = int(trial['aggressive'])-int(trial['reference'])
+            difference = None
+            if delta and mark['status']=='priced':
+                difference = {tier:delta*mark['scenarios'][tier]['net_pnl_usd'] for tier in COST_TIERS}
+            samples.append(dict(volatility=trial['volatility_15m_fraction'],
+                                disagreements=bool(delta),difference=difference))
+    if evidence:
+        return dict(day=directory.name,cohorts=len(evidence),evidence_sha256=_hash(_json(evidence)),samples=samples)
+    return None
+
+
+def _session_fit(directory, session):
+    session_day = session.day.isoformat()
+    state = directory/session_day
+    if state.is_symlink():
+        raise ValueError('shadow_followup_session_link_refused')
+    path = state/'regime-fit.json'
+    if path.exists() or path.is_symlink():
+        return _read_session_fit(state,session)
+    state.mkdir(exist_ok=True)
+    try:
+        prior = sorted(p for p in directory.iterdir()
+                       if p.is_dir() and re.fullmatch(r'\d{4}-\d{2}-\d{2}',p.name) and p.name<session_day)
+        qualified = [day for parent in prior[-MAX_HISTORY_DAYS:]
+                     if (day := _training_day(parent,session.opens)) is not None]
+        model = fit_regimes(qualified)
+    except (OSError,ValueError,TypeError,KeyError,OverflowError):
+        model = dict(fit_regimes([]),status='history_unavailable')
+    return _seal(path,dict(session_day=session_day,training_cutoff=session.opens.isoformat(),model=model))
+
+
+def _scenario_totals(trials, policy):
+    selected = [trial for trial in trials if trial[policy]]
+    return dict(sampled_entries=len(selected),scenarios={name:dict(
+        net_pnl_usd=round(sum(t['scenarios'][name]['net_pnl_usd'] for t in selected),6),
+        cost_usd=round(sum(t['scenarios'][name]['cost_usd'] for t in selected),6)) for name in SCENARIOS})
+
+
+def _report(at, pending, results, source_ready, fitted):
     trials = [trial for result in results for trial in result['trials']]
     priced = [trial for trial in trials if trial['status']=='priced']
-    policies = {}
-    for policy in POLICIES:
-        selected = [trial for trial in priced if trial[policy]]
-        policies[policy] = dict(sampled_entries=len(selected),scenarios={name:dict(
-            net_pnl_usd=round(sum(t['scenarios'][name]['net_pnl_usd'] for t in selected),6),
-            cost_usd=round(sum(t['scenarios'][name]['cost_usd'] for t in selected),6)) for name in SCENARIOS})
+    policies = {policy:_scenario_totals(priced,policy) for policy in POLICIES}
+    adaptive = [trial for trial in priced if 'state_conditioned' in trial]
+    model = fitted['model'] if fitted else None
+    regime = dict(scored_trials=len(adaptive),**_scenario_totals(adaptive,'state_conditioned'),
+        model_status=model['status'] if model else 'waiting_for_first_cohort',
+        cutoff_volatility_fraction=model['cutoff_volatility_fraction'] if model else None,
+        calibration_days=[day['day'] for day in model['calibration']] if model else [],
+        selection_days=[day['day'] for day in model['selection']] if model else [],
+        rules={name:row['policy'] for name,row in model['rules'].items()} if model else {},
+        rule_support_days={name:row['qualified_days'] for name,row in model['rules'].items()} if model else {})
     return dict(schema=1,mode='paper',scope='per_signal_closed_bar_cost_comparison',execution_enabled=False,
         generated_at=at.timestamp(), source_ready=source_ready, report_session_days=sorted({r['session_day'] for r in results}),
         status='collecting' if pending or results else 'waiting_for_registered_cohort',
         capital_usd=CAPITAL_USD,pending_cohorts=pending,settled_cohorts=len(results),priced_trials=len(priced),
         missing_trials=sum(t['status']=='closed_bar_unavailable' for t in trials),
-        size_refusals=sum(t['status']=='position_size_unavailable' for t in trials),policies=policies)
+        size_refusals=sum(t['status']=='position_size_unavailable' for t in trials),
+        policies=policies,regime_selection=regime)
 
 
 def run_once(*, client, source, analysis, directory, clock=None):
@@ -326,10 +458,10 @@ def run_once(*, client, source, analysis, directory, clock=None):
         source_ready = True
         if not (directory/current_day/(str(next_grid)+'.plan.json')).is_file():
             try:
-                plan = _plan(source,analysis,now)
+                plan = _plan(source,analysis,directory,now)
             except (OSError,ValueError,MonitorError,ProviderError,sqlite3.Error,KeyError,TypeError):
                 plan,source_ready = None,False
-            if plan is not None:
+            if plan is not None and utc_time(clock())<_at(plan['target_at']):
                 parent = directory/plan['session_day']
                 if parent.is_symlink():
                     raise ValueError('shadow_followup_session_link_refused')
@@ -341,7 +473,9 @@ def run_once(*, client, source, analysis, directory, clock=None):
                     sealed = _seal(path,plan)
                     _confirm(parent/(stem+'.receipt.json'),sealed,utc_time(clock()))
                     pending += 1
-        return _report(utc_time(clock()),pending,results,source_ready)
+        fit_path = directory/current_day/'regime-fit.json'
+        fitted = read_sealed(fit_path)['content'] if fit_path.exists() else None
+        return _report(utc_time(clock()),pending,results,source_ready,fitted)
 
 
 def main():
