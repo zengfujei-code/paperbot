@@ -1294,6 +1294,8 @@ def public_us_status(snapshot: dict[str, Any]) -> dict[str, Any]:
         profit_usd=snapshot.get('profit_usd'), return_pct=snapshot.get('return_pct'),
         positions_count=snapshot.get('positions_count'),
         open_orders_count=snapshot.get('open_orders_count'),
+        open_orders=(snapshot.get('open_orders')
+            if isinstance(snapshot.get('open_orders'),list) else None),
         observed_at=snapshot.get('observed_at'),
         observing_started_at=snapshot.get('observing_started_at'),
         paper_started_at=snapshot.get('paper_started_at'),
@@ -1372,13 +1374,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200,"text/html; charset=utf-8",US_PAGE.encode('utf-8'))
         elif self.path=='/api/us/status':
             value=read_us_snapshot(market_path=self.market_path)
+            now=time.time()
+            broker=_read_broker_open_orders(US_PUBLIC_ORDERS_PATH,now=now)
+            if broker is not None:
+                value['open_orders_count']=broker['count']
+                value['open_orders']=broker['orders']
+            personal_broker=None
+            if self.market_path is not None:
+                personal_broker=_read_broker_open_orders(US_BROKER_ORDERS_PATH,now=now)
             if self.market_path is None:
                 value=public_us_status(value)
-                value['broker_open_orders']=_read_broker_open_orders(US_PUBLIC_ORDERS_PATH,now=time.time())
+                value['broker_open_orders']=broker
             else:
                 value['view']='personal'
-                now=time.time()
-                value['broker_open_orders']=_read_broker_open_orders(US_BROKER_ORDERS_PATH,now=now)
+                value['broker_open_orders']=personal_broker
                 value['history_market']=_read_history_market(US_HISTORY_MARKET_PATH,now=now)
             body=json.dumps(value,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')
             self._send(200,"application/json; charset=utf-8",body)

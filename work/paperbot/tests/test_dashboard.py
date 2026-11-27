@@ -221,8 +221,12 @@ class DashboardTests(unittest.TestCase):
                     server.shutdown()
                     thread.join()
 
+        broker_value={'observed_at':1700000000,'count':1,
+            'orders':[dict(symbol='AAPL',side='sell',kind='stop',quantity=2,filled_quantity=0,
+                stop_price_usd=187.5,limit_price_usd=None,status='new',time_in_force='gtc',
+                updated_at=1700000000)]}
         with (patch('dashboard.read_us_snapshot',side_effect=snapshot),
-              patch('dashboard._read_broker_open_orders',return_value={'count':0,'orders':[]}) as broker,
+              patch('dashboard._read_broker_open_orders',return_value=broker_value) as broker,
               patch('dashboard._read_history_market',return_value={'AAPL':{'bars':[[1]]}}) as market):
             code,raw=request(Handler)
             self.assertEqual(code,200)
@@ -231,6 +235,8 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(public['execution_enabled'])
             self.assertEqual(public['profit_usd'],12.25)
             self.assertEqual(public['holdings'][0]['symbol'],'AAPL')
+            self.assertEqual(public['open_orders_count'],1)
+            self.assertEqual(public['open_orders'][0]['symbol'],'AAPL')
             self.assertEqual(public['scan']['checked_count'],100)
             self.assertNotIn('PRIVATE',raw.decode())
             broker.assert_called_once()
@@ -243,8 +249,9 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(code,200)
             personal=json.loads(raw)
             self.assertIn('open_orders',personal)
-            self.assertEqual(personal['broker_open_orders']['count'],0)
-            self.assertEqual(broker.call_count,2)
+            self.assertEqual(personal['broker_open_orders']['count'],1)
+            self.assertEqual(personal['open_orders'][0]['symbol'],'AAPL')
+            self.assertEqual(broker.call_count,3)
             self.assertIn('AAPL',personal['history_market'])
             market.assert_called_once()
             self.assertIn('bars',personal['analysis']['decisions'][0])
