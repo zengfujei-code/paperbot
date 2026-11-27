@@ -224,7 +224,7 @@ def _publish(path,value):
         if temporary.exists(): temporary.unlink()
 
 
-def observe_once(*,reader,archive,publish,scan_archive,clock=None):
+def observe_once(*,reader,archive,publish,scan_archive,clock=None,pilot_snapshot=None):
     clock=clock or (lambda:datetime.now(timezone.utc))
     report=_base(utc_time(clock()).timestamp())
     public_fields=set(report)
@@ -238,13 +238,37 @@ def observe_once(*,reader,archive,publish,scan_archive,clock=None):
             report.update(details_ok=True,**{name:account[name] for name in ('holdings','recent_trades','holdings_limited','history_window_limited')})
         report.update(generated_at=now,account_received_at=account['received_at'],
                       positions_count=account['positions_count'],open_orders_count=account['orders_count'])
-        # No fill book is silently invented. Until the execution/reconciliation
-        # stage exists, only the verified empty 10,000 USD baseline is reconciled.
-        valid=(not account['blocked'] and account['cash_usd']==account['equity_usd']==10000
-               and account['positions_count']==account['orders_count']==0 and fresh
-               and not account['recent_trades'] and not account['history_window_limited'])
+        # The observer has no ledger and cannot independently declare exposure
+        # reconciled. It may reuse only a current pilot projection whose own
+        # pinned ledger reconciliation passed within the same bounded window.
+        pilot_ok=False
+        if pilot_snapshot is not None:
+            try:
+                raw=Path(pilot_snapshot).absolute()
+                if raw.is_symlink() or not raw.is_file() or raw.stat().st_size>65536:
+                    raise ValueError('pilot snapshot unavailable')
+                value=decode_json(raw.read_bytes())
+                pilot_ok=(value.get('schema')==1 and value.get('mode')=='paper'
+                    and value.get('status')=='reconciliation_pending'
+                    and value.get('accounting_ok') is True
+                    and value.get('account_snapshot_current') is True
+                    and value.get('execution_enabled') is False
+                    and isinstance(value.get('reasons'),list)
+                    and value.get('reasons')==['native_protection_out_of_session_exposure']
+                    and 0<=now-float(value.get('generated_at'))<=75)
+            except Exception:
+                pilot_ok=False
+        empty_baseline=(not account['blocked'] and account['cash_usd']==account['equity_usd']==10000
+            and account['positions_count']==account['orders_count']==0 and fresh
+            and not account['recent_trades'] and not account['history_window_limited'])
+        valid=empty_baseline or pilot_ok
         report.update(accounting_ok=valid,status='observing' if valid else 'account_unreconciled')
-        if valid: report.update(equity_usd=10000,cash_usd=10000,profit_usd=0,return_pct=0)
+        if empty_baseline:
+            report.update(equity_usd=10000,cash_usd=10000,profit_usd=0,return_pct=0)
+        elif pilot_ok:
+            # Exposure and P&L remain authoritative only in the pilot projection.
+            report.update(equity_usd=float(value['equity_usd']),cash_usd=float(value['cash_usd']),
+                profit_usd=float(value['profit_usd']),return_pct=float(value['return_pct']))
     except Exception: pass
     report['scan']=_scan(scan_archive,report['generated_at'])
     try: report=archive.append(report)
@@ -263,10 +287,11 @@ def observation_exit_code(result):
 def main():
     parser=argparse.ArgumentParser(description='Paper account GET-only observation; no orders')
     parser.add_argument('--archive',required=True);parser.add_argument('--scan-archive',required=True);parser.add_argument('--publish',required=True)
+    parser.add_argument('--pilot-snapshot')
     args=parser.parse_args()
     try:
         result=observe_once(reader=AccountReader.from_environment(),archive=ObservationArchive(args.archive),
-                            publish=args.publish,scan_archive=args.scan_archive)
+                            publish=args.publish,scan_archive=args.scan_archive,pilot_snapshot=args.pilot_snapshot)
         print(_json(dict(status=result['status'],phase='observing',orders_submitted=0)),flush=True)
         return observation_exit_code(result)
     except Exception:

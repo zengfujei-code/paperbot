@@ -155,5 +155,32 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(self.m.observation_exit_code(dict(status='account_unavailable')),1)
         self.assertEqual(self.m.observation_exit_code(dict(status='audit_unavailable')),1)
 
+    def test_current_reconciled_pilot_exposure_can_be_projected_without_observer_ledger(self):
+        self.account.update(cash='9256.17',equity='10119.69')
+        self.positions=[dict(asset_class='us_equity',symbol='TIMB',side='long',qty='42',
+            avg_entry_price='17.71',current_price='20.56',unrealized_pl='119.70')]
+        self.orders=[dict(id='PRIVATE_STOP')]
+        pilot=self.root/'pilot.json'
+        pilot.write_text(json.dumps(dict(schema=1,mode='paper',status='reconciliation_pending',
+            accounting_ok=True,account_snapshot_current=True,execution_enabled=False,
+            reasons=['native_protection_out_of_session_exposure'],generated_at=self.now.timestamp(),
+            equity_usd=10119.69,cash_usd=9256.17,profit_usd=119.69,return_pct=1.1969)))
+        result=self.run_once(pilot_snapshot=pilot)
+        self.assertTrue(result['accounting_ok']);self.assertEqual(result['status'],'observing')
+        self.assertEqual(result['holdings'][0]['symbol'],'TIMB');self.assertEqual(result['open_orders_count'],1)
+        self.assertEqual(result['profit_usd'],119.69);self.assertNotIn('PRIVATE',json.dumps(result))
+
+    def test_stale_or_nonpilot_exposure_is_still_unreconciled(self):
+        self.account.update(cash='9256.17',equity='10119.69')
+        self.positions=[dict(asset_class='us_equity',symbol='TIMB',side='long',qty='42',
+            avg_entry_price='17.71',current_price='20.56',unrealized_pl='119.70')]
+        pilot=self.root/'pilot.json'
+        pilot.write_text(json.dumps(dict(schema=1,mode='paper',status='reconciliation_pending',
+            accounting_ok=True,account_snapshot_current=True,execution_enabled=False,
+            reasons=['native_protection_out_of_session_exposure'],generated_at=self.now.timestamp()-76,
+            equity_usd=10119.69,cash_usd=9256.17,profit_usd=119.69,return_pct=1.1969)))
+        result=self.run_once(pilot_snapshot=pilot)
+        self.assertFalse(result['accounting_ok']);self.assertEqual(result['status'],'account_unreconciled')
+
 
 if __name__=='__main__': unittest.main()
