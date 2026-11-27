@@ -99,6 +99,36 @@ class PilotCoordinator:
 
     def now(self):return utc_time(self.clock())
 
+    def _account_projection(self, book, now):
+        from .native_reconciler import _expected
+        r=book.receipt.result;a=book.account
+        costs={p.symbol:p.average_cost_usd for p in r.inventory}
+        orders=_expected(self.ledger.all_orders())
+        open_count=sum(o['status'] not in ('filled','canceled','expired','rejected','held') for o in orders.values())
+        trades=[]
+        for o in orders.values():
+            if o['filled_quantity']:
+                trades.append(dict(symbol=o['symbol'],side=o['side'],quantity=o['filled_quantity'],
+                    average_price_usd=float(o['notional']/o['filled_quantity']),reported_at=o['updated'].timestamp(),
+                    status='filled' if o['filled_quantity']==o['quantity'] else 'partially_filled',
+                    time_kind='updated_at'))
+        return dict(account_observed_at=book.receipt.as_of.timestamp(),cash_usd=float(a.cash_usd),equity_usd=float(a.equity_usd),
+            profit_usd=float(r.profit_usd),return_pct=float(r.profit_usd)/100,
+            positions_count=len(a.positions),open_orders_count=open_count,
+            holdings=[dict(symbol=p.symbol,quantity=p.quantity,average_cost_usd=float(costs[p.symbol]),
+                reference_price_usd=float(p.reference_price_usd),unrealized_usd=float(
+                p.market_value_usd-costs[p.symbol]*p.quantity)) for p in a.positions][:20],
+            recent_trades=sorted(trades,key=lambda t:t['reported_at'],reverse=True)[:20])
+
+    def _latest_reconciled_account(self, now, max_age=600):
+        count=self.book.verify()['snapshots']
+        for sequence in range(count,max(0,count-50),-1):
+            book=self.book.snapshot(sequence)
+            if (book.receipt.result.reconciled
+                    and 0<=(now-book.receipt.as_of).total_seconds()<=max_age):
+                return book
+        return None
+
     def _report(self,status,*,symbol=None,action='wait',reasons=(),cycle=None):
         self.account_received_at = None
         now=self.now();report=dict(schema=1,mode='paper',phase='experimental_pilot',capital_usd=10000,
@@ -114,29 +144,19 @@ class PilotCoordinator:
             report['execution_enabled']=now<utc_time(approval['expires_at']) and not c.halt_orders and status not in (
                 'continuity_unavailable','authorization_unavailable','cycle_unavailable','strategy_changed')
             if cycle is not None:
-                book=self.book.snapshot();a=book.account;r=book.receipt.result
-                if (book.receipt==cycle.book_receipt and r.reconciled
+                book=self.book.snapshot()
+                if (book.receipt==cycle.book_receipt and book.receipt.result.reconciled
                         and cycle.orders_sha256==_hash(_json(self.ledger.all_orders()))
                         and 0<=(now-book.receipt.as_of).total_seconds()<=60):
-                    from .native_reconciler import _expected
-                    costs={p.symbol:p.average_cost_usd for p in r.inventory}
-                    orders=_expected(self.ledger.all_orders())
-                    self.account_received_at = a.received_at
-                    open_count=sum(o['status'] not in ('filled','canceled','expired','rejected','held') for o in orders.values())
-                    report.update(accounting_ok=True,cash_usd=float(a.cash_usd),equity_usd=float(a.equity_usd),
-                        profit_usd=float(r.profit_usd),return_pct=float(r.profit_usd)/100,
-                        positions_count=len(a.positions),open_orders_count=open_count,
-                        holdings=[dict(symbol=p.symbol,quantity=p.quantity,average_cost_usd=float(costs[p.symbol]),
-                            reference_price_usd=float(p.reference_price_usd),unrealized_usd=float(
-                            p.market_value_usd-costs[p.symbol]*p.quantity)) for p in a.positions][:20])
-                    trades=[]
-                    for o in orders.values():
-                        if o['filled_quantity']:
-                            trades.append(dict(symbol=o['symbol'],side=o['side'],quantity=o['filled_quantity'],
-                                average_price_usd=float(o['notional']/o['filled_quantity']),reported_at=o['updated'].timestamp(),
-                                status='filled' if o['filled_quantity']==o['quantity'] else 'partially_filled',
-                                time_kind='updated_at'))
-                    report['recent_trades']=sorted(trades,key=lambda t:t['reported_at'],reverse=True)[:20]
+                    self.account_received_at = book.account.received_at
+                    report.update(accounting_ok=True,**self._account_projection(book,now))
+            if not report['accounting_ok']:
+                try:
+                    book=self._latest_reconciled_account(now)
+                    if book is not None:
+                        report['last_verified_account']=self._account_projection(book,now)
+                except Exception:
+                    pass
         except Exception:report['execution_enabled']=False
         self.result=report;return report
 

@@ -241,12 +241,18 @@ class PilotTests(unittest.TestCase):
 
     def test_equity_mismatch_outside_close_window_gets_no_retry(self):
         p=self.f
+        self.assertTrue(p.n.reconciler.refresh().ready_for_risk)
+        baseline=p.f.book.snapshot()
         p.n.account['equity']='9999'
         first=len(p.n.calls)
         result=self.coordinator().tick()
         self.assertEqual(p.n.calls[first:].count(('GET','/v2/account')),1)
         self.assertFalse(result['accounting_ok'])
         self.assertEqual(result['reasons'],['equity_mismatch'])
+        self.assertIn('last_verified_account',result)
+        self.assertGreater(result['last_verified_account']['account_observed_at'],0)
+        self.assertEqual(result['last_verified_account']['positions_count'],
+                         len(baseline.account.positions))
 
     def test_coordinator_sends_one_protected_paper_order_after_durable_decision(self):
         p=self.f;posts=[];original=p.n.broker._transport
