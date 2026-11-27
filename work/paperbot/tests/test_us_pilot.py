@@ -42,6 +42,14 @@ class PilotDashboardTests(unittest.TestCase):
         self.assertEqual(result['holdings'][0]['symbol'],'AAPL')
         self.assertEqual(result['account_observed_at'],self.now-10)
 
+    def test_expected_off_session_protection_warning_is_labelled_accurately(self):
+        self.value.update(status='reconciliation_pending',
+            reasons=['native_protection_out_of_session_exposure'])
+        result=self.read()
+        self.assertEqual(result['system_status'],'模拟试运行｜休市，保护单待开盘核验')
+        self.assertTrue(result['accounting_ok'])
+        self.assertTrue(result['execution_enabled'])
+
     def test_open_stop_is_allowlisted_and_invalid_or_old_details_are_distinct(self):
         self.assertIsNone(self.read()['open_orders'])
         order=dict(symbol='AAPL',side='sell',kind='stop',quantity=2,filled_quantity=0,status='new',

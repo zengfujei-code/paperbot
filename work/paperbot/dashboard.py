@@ -579,6 +579,9 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None,
             authorization_unavailable='试运行授权待核验',continuity_unavailable='账本连续性待核验',
             strategy_changed='策略版本待核验',whole_share_budget='整股价格超出试验额度')
         if status not in statuses:return result
+        if (status=='reconciliation_pending'
+                and value.get('reasons')==['native_protection_out_of_session_exposure']):
+            statuses[status]='模拟试运行｜休市，保护单待开盘核验'
         result.update(system_status=statuses[status],observed_at=generated,
             execution_enabled=value.get('execution_enabled') is True and status not in (
                 'authorization_unavailable','continuity_unavailable','strategy_changed','cycle_unavailable'),
