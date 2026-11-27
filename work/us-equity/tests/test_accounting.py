@@ -69,6 +69,16 @@ class AccountingTests(unittest.TestCase):
             with self.subTest(changed=changed):
                 result=self.m.reconcile(**{**args,'account':changed});self.assertFalse(result.reconciled);self.assertIsNone(result.profit_usd)
 
+    def test_account_and_mark_are_bound_by_current_bounded_skew(self):
+        args=self.inputs();account=args['account'];mark=account.positions[0]
+        for mark_at in (self.now,self.now-timedelta(seconds=1)):
+            with self.subTest(mark_at=mark_at):
+                current=replace(account,positions=(replace(mark,received_at=mark_at),))
+                self.assertTrue(self.m.reconcile(**{**args,'account':current}).reconciled)
+        changed=replace(account,positions=(replace(mark,received_at=self.now+timedelta(seconds=31)),))
+        result=self.m.reconcile(**{**args,'account':changed})
+        self.assertIn('stale_account_mark',result.violations)
+
     def test_unsupported_cash_activity_and_preanchor_fill_never_become_profit(self):
         args=self.inputs()
         for extra in (self.m.Activity('1'*64,'UNSUPPORTED',provider_kind='CSD'),

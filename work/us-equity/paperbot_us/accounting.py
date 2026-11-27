@@ -228,7 +228,7 @@ def reconcile(*,anchor,window,orders,account,now):
         if condition: errors.add(reason)
     veto(not window.complete,'activity_window_incomplete')
     veto(window.after!=anchor.as_of,'anchor_window_mismatch')
-    veto(not window.until<=window.received_at<=account.received_at<=now,'observation_time_order')
+    veto(not window.until<=window.received_at<=now or account.received_at>now,'observation_time_order')
     veto(not 0<=(now-window.until).total_seconds()<=30,'stale_activity_window')
     veto(not 0<=(now-account.received_at).total_seconds()<=30,'stale_account')
     veto(account.blocked,'account_blocked')
@@ -317,7 +317,11 @@ def reconcile(*,anchor,window,orders,account,now):
             if symbol not in actual: continue
             mark=actual[symbol];unrealized+=mark.market_value_usd-costs[symbol]
         for mark in account.positions:
-            veto(not mark.received_at<=account.received_at or not 0<=(now-mark.received_at).total_seconds()<=30,'stale_account_mark')
+            # Broker reads are sequential: the account may be observed before
+            # positions in production. A later mark is still current evidence,
+            # while either side drifting more than 30 seconds fails closed.
+            veto(abs((mark.received_at-account.received_at).total_seconds())>30
+                 or not 0<=(now-mark.received_at).total_seconds()<=30,'stale_account_mark')
             veto(abs(mark.market_value_usd-mark.quantity*mark.reference_price_usd)>Decimal('.01'),'account_mark_value_mismatch')
         equity=cash+sum((p.market_value_usd for p in account.positions),Decimal(0))
         veto(abs(cash-account.cash_usd)>Decimal('.01'),'cash_mismatch')

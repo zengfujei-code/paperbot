@@ -141,6 +141,7 @@ class PilotCoordinator:
         return dict(account_observed_at=book.receipt.as_of.timestamp(),cash_usd=float(a.cash_usd),equity_usd=float(a.equity_usd),
             profit_usd=float(r.profit_usd),return_pct=float(r.profit_usd)/100,
             positions_count=len(a.positions),open_orders_count=open_count,
+            reconciliation_status='reconciled',reconciliation_findings=[],
             holdings=[dict(symbol=p.symbol,quantity=p.quantity,average_cost_usd=float(costs[p.symbol]),
                 reference_price_usd=float(p.reference_price_usd),unrealized_usd=float(
                 p.market_value_usd-costs[p.symbol]*p.quantity)) for p in a.positions][:20],
@@ -186,6 +187,9 @@ class PilotCoordinator:
                         and 0<=(now-book.receipt.as_of).total_seconds()<=60):
                     self.account_received_at = book.account.received_at
                     report.update(accounting_ok=True,**self._account_projection(book,now))
+                    report.update(reconciliation_status=cycle.status,
+                        reconciliation_findings=list(cycle.findings),
+                        native_group_states=list(cycle.native_states))
             if not report['accounting_ok']:
                 try:
                     book=self._latest_reconciled_account(now)
