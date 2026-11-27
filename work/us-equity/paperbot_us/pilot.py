@@ -353,23 +353,24 @@ class PilotCoordinator:
                 or self.review_observation.get('head_sequence')!=batch.head.sequence):
             raise PilotError('review_queue_contract')
         try:
+            remaining=[item.sequence for item in batch.reviews if item!=review]
+            next_pending=min(remaining) if remaining else batch.next_sequence
             advanced=None
             if type(self.review_cursor) is ReviewCursorStore:
                 advanced=self.review_cursor.advance(expected_cursor=self.review_observation['cursor_sequence'],
-                    review=review,head=batch.head)
+                    review=review,head=batch.head,next_pending_sequence=next_pending)
             elif type(self.review_cursor) is ReviewCursorState:
                 pinned=self.review_cursor
                 if pinned.cursor_sequence!=self.review_observation['cursor_sequence']:
                     raise PilotError('review_cursor_unavailable')
-                advanced=pinned.advanced(review,batch.head)
+                advanced=pinned.advanced(review,batch.head,next_pending_sequence=next_pending)
                 self.review_cursor=advanced
             else:
                 pinned=self.review_cursor
                 if (pinned.cursor_sequence!=self.review_observation['cursor_sequence']
-                        or pinned.observed_head.sequence!=self.review_observation['head_sequence']
-                        or review.sequence!=pinned.cursor_sequence+1):
+                        or pinned.observed_head.sequence!=self.review_observation['head_sequence']):
                     raise PilotError('review_cursor_unavailable')
-                advanced=pinned.advanced(review,batch.head)
+                advanced=pinned.advanced(review,batch.head,next_pending_sequence=next_pending)
                 self.review_cursor=ReviewCursor(advanced.cursor_sequence,advanced.observed_head,
                     advanced.updated_at)
             self.review_backlog=len(batch.reviews)>1

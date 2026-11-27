@@ -117,6 +117,7 @@ class ReviewBatch:
     after_sequence: int
     head: ArchivePosition
     reviews: tuple
+    next_sequence: int | None = None
 
     def __post_init__(self):
         _position(self.after_sequence,'0'*64)
@@ -129,6 +130,10 @@ class ReviewBatch:
             if type(review) is not ReviewReference or review.sequence<=previous or review.sequence>self.head.sequence:
                 raise ValueError('review batch order')
             previous=review.sequence
+        if (self.next_sequence is not None
+                and (type(self.next_sequence) is not int
+                    or not previous<self.next_sequence<=self.head.sequence)):
+            raise ValueError('review batch next sequence')
 
 
 def _review_reference(sequence,raw,head_sequence):
@@ -208,16 +213,20 @@ def pending_model_reviews(path,*,after_sequence,limit=8):
                 (after_sequence,),
             )
             reviews=[]
+            next_sequence=None
             for sequence,raw in rows:
                 record=strict_json(raw)
                 if record.get('kind')!='model_review':
                     continue
-                reviews.append(_review_reference(sequence,raw,head_sequence))
-                if len(reviews)==limit:
+                reference=_review_reference(sequence,raw,head_sequence)
+                if len(reviews)<limit:
+                    reviews.append(reference)
+                else:
+                    next_sequence=reference.sequence
                     break
             reviews=tuple(reviews)
             database.rollback()
-        return ReviewBatch(after_sequence,ArchivePosition(head_sequence,head_digest),reviews)
+        return ReviewBatch(after_sequence,ArchivePosition(head_sequence,head_digest),reviews,next_sequence)
     except ReviewQueueError:
         raise
     except Exception:
@@ -244,6 +253,7 @@ def pending_model_reviews_after_cursor(path,*,cursor,limit=8):
             rows=database.execute('SELECT seq,payload,digest FROM observations ORDER BY seq').fetchall()
             database.rollback()
         reviews=[]
+        next_sequence=None
         for sequence,payload,digest in rows:
             if sequence<=state.cursor_sequence:
                 continue
@@ -252,11 +262,13 @@ def pending_model_reviews_after_cursor(path,*,cursor,limit=8):
                 continue
             reference=_review_reference(sequence,payload,head_sequence)
             if not state.is_consumed(reference):
-                reviews.append(reference)
-                if len(reviews)==limit:
+                if len(reviews)<limit:
+                    reviews.append(reference)
+                else:
+                    next_sequence=reference.sequence
                     break
         return ReviewBatch(state.cursor_sequence,
-            ArchivePosition(head_sequence,head_digest),tuple(reviews))
+            ArchivePosition(head_sequence,head_digest),tuple(reviews),next_sequence)
     except ReviewQueueError:
         raise
     except Exception:
@@ -349,7 +361,7 @@ class ReviewCursorState:
             return self.consumed_reviews[0][0]
         return self.cursor_sequence+1
 
-    def advanced(self,review,head):
+    def advanced(self,review,head,*,next_pending_sequence):
         """Return the exact state after consuming one review from this snapshot."""
         if type(review) is not ReviewReference or type(head) is not ArchivePosition:
             raise ValueError('review cursor advance contract')
@@ -363,10 +375,13 @@ class ReviewCursorState:
         consumed.sort()
         if len(consumed)>MAX_BATCH:
             raise ValueError('review cursor consumed budget')
-        cursor_sequence=self.cursor_sequence
-        consumed_at_cursor={sequence for sequence,_ in consumed}
-        while cursor_sequence+1 in consumed_at_cursor:
-            cursor_sequence+=1
+        if next_pending_sequence is None:
+            cursor_sequence=head.sequence
+        else:
+            if (type(next_pending_sequence) is not int
+                    or not self.cursor_sequence<next_pending_sequence<=head.sequence):
+                raise ValueError('next review cursor contract')
+            cursor_sequence=next_pending_sequence-1
         consumed=tuple(item for item in consumed if item[0]>cursor_sequence)
         return ReviewCursorState(cursor_sequence,head,time.time(),consumed)
 
@@ -479,7 +494,7 @@ class ReviewCursorStore:
         except Exception:
             raise ReviewQueueError('model_review_cursor_unavailable') from None
 
-    def advance(self,*,expected_cursor,review,head):
+    def advance(self,*,expected_cursor,review,head,next_pending_sequence):
         try:
             if (type(expected_cursor) is not int or type(review) is not ReviewReference
                     or type(head) is not ArchivePosition):
@@ -506,10 +521,13 @@ class ReviewCursorStore:
                 consumed.sort()
                 if len(consumed)>MAX_BATCH:
                     raise ValueError('review cursor consumed budget')
-                cursor_sequence=current.cursor_sequence
-                consumed_at_cursor={sequence for sequence,_ in consumed}
-                while cursor_sequence+1 in consumed_at_cursor:
-                    cursor_sequence+=1
+                if next_pending_sequence is None:
+                    cursor_sequence=head.sequence
+                else:
+                    if (type(next_pending_sequence) is not int
+                            or not current.cursor_sequence<next_pending_sequence<=head.sequence):
+                        raise ValueError('next review cursor contract')
+                    cursor_sequence=next_pending_sequence-1
                 consumed=[item for item in consumed if item[0]>cursor_sequence]
                 updated=time.time()
                 body=dict(version=1,cursor_sequence=cursor_sequence,head_sequence=head.sequence,

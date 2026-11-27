@@ -22,10 +22,27 @@ class ReviewQueueTests(unittest.TestCase):
     def append_reviews(self,count=3):
         original=next(r for r in self.fixture.records() if r['kind']=='model_review')
         reviews=[]
+        latest=self.now.timestamp()
+        sequence=0
+        with closing(sqlite3.connect(self.archive)) as database:
+            row=database.execute('SELECT seq,payload FROM observations ORDER BY seq DESC LIMIT 1').fetchone()
+            if row is not None:
+                sequence=row[0]
+                latest=json.loads(row[1])['generated_at']
         for n in range(count):
-            row={**original,'identity':f'{n+1:064x}','generated_at':self.now.timestamp()+n+1}
-            reviews.append(self.fixture.m.ObservationArchive(self.archive).append(row))
+            latest+=1
+            sequence+=1
+            row={**original,'identity':f'{n+1:064x}','generated_at':latest}
+            reviews.append({**self.fixture.m.ObservationArchive(self.archive).append(row),'seq':sequence})
         return reviews
+
+    def append_review_with_nonreview_between(self):
+        first=self.append_reviews(1)[0]
+        latest=first['generated_at']
+        self.fixture.m.ObservationArchive(self.archive).append(
+            dict(kind='test_nonreview',identity='9'*64,generated_at=latest+1))
+        second=self.append_reviews(1)[0]
+        return first,second
 
     def test_verified_queue_is_ordered_bounded_and_hides_prompt_contents(self):
         self.append_reviews(3)
@@ -81,11 +98,14 @@ class ReviewQueueTests(unittest.TestCase):
         head=self.m.model_review_head(self.archive)
         recent=self.m.pending_model_reviews(self.archive,after_sequence=cursor.cursor_sequence,limit=8).reviews
         with self.assertRaises(self.m.ReviewQueueError):
-            store.advance(expected_cursor=cursor.cursor_sequence-1,review=recent[0],head=head)
-        advanced=store.advance(expected_cursor=cursor.cursor_sequence,review=recent[0],head=head)
+            store.advance(expected_cursor=cursor.cursor_sequence-1,review=recent[0],head=head,
+                next_pending_sequence=recent[1].sequence)
+        advanced=store.advance(expected_cursor=cursor.cursor_sequence,review=recent[0],head=head,
+            next_pending_sequence=recent[1].sequence)
         self.assertEqual(advanced.cursor_sequence,recent[0].sequence)
         with self.assertRaises(self.m.ReviewQueueError):
-            store.advance(expected_cursor=cursor.cursor_sequence,review=recent[1],head=head)
+            store.advance(expected_cursor=cursor.cursor_sequence,review=recent[1],head=head,
+                next_pending_sequence=None)
 
     def test_out_of_order_consumption_never_skips_an_earlier_review(self):
         initial=self.m.model_review_head(self.archive)
@@ -96,7 +116,8 @@ class ReviewQueueTests(unittest.TestCase):
         self.assertEqual(len(pending),3)
         # Consume the third review first, as a held-position sell would be.
         batch=self.m.pending_model_reviews(self.archive,after_sequence=cursor.cursor_sequence)
-        store.advance(expected_cursor=cursor.cursor_sequence,review=pending[2],head=batch.head)
+        store.advance(expected_cursor=cursor.cursor_sequence,review=pending[2],head=batch.head,
+            next_pending_sequence=pending[0].sequence)
         state=store.state()
         self.assertEqual(state.cursor_sequence,cursor.cursor_sequence)
         self.assertIn((pending[2].sequence,pending[2].identity),state.consumed_reviews)
@@ -112,11 +133,51 @@ class ReviewQueueTests(unittest.TestCase):
         self.append_reviews(3)
         batch=self.m.pending_model_reviews(self.archive,after_sequence=cursor.cursor_sequence)
         cursor=store.advance(expected_cursor=cursor.cursor_sequence,
-            review=batch.reviews[0],head=batch.head)
+            review=batch.reviews[0],head=batch.head,next_pending_sequence=batch.reviews[1].sequence)
         cursor=store.advance(expected_cursor=cursor.cursor_sequence,
-            review=batch.reviews[1],head=batch.head)
+            review=batch.reviews[1],head=batch.head,next_pending_sequence=batch.reviews[2].sequence)
         cursor=store.advance(expected_cursor=cursor.cursor_sequence,
-            review=batch.reviews[2],head=batch.head)
+            review=batch.reviews[2],head=batch.head,next_pending_sequence=None)
+        self.assertEqual(cursor.cursor_sequence,batch.head.sequence)
+        self.assertEqual(cursor.consumed_reviews,())
+
+    def test_nonreview_rows_between_reviews_do_not_block_prefix_convergence(self):
+        initial=self.m.model_review_head(self.archive)
+        store=self.m.ReviewCursorStore(self.root/'cursor.sqlite')
+        cursor=store.initialize(initial)
+        first,second=self.append_review_with_nonreview_between()
+        self.assertGreater(second['seq'],first['seq']+1)
+        batch=self.m.pending_model_reviews_after_cursor(self.archive,cursor=store,limit=8)
+        self.assertEqual([item.sequence for item in batch.reviews],[first['seq'],second['seq']])
+        cursor=store.advance(expected_cursor=cursor.cursor_sequence,review=batch.reviews[0],
+            head=batch.head,next_pending_sequence=batch.reviews[1].sequence)
+        self.assertEqual(cursor.cursor_sequence,second['seq']-1)
+        batch=self.m.pending_model_reviews_after_cursor(self.archive,cursor=store,limit=8)
+        self.assertEqual([item.sequence for item in batch.reviews],[second['seq']])
+        cursor=store.advance(expected_cursor=cursor.cursor_sequence,review=batch.reviews[0],
+            head=batch.head,next_pending_sequence=None)
+        self.assertEqual(cursor.cursor_sequence,batch.head.sequence)
+        self.assertEqual(cursor.consumed_reviews,())
+
+    def test_later_held_exit_then_earlier_buy_converges_without_skipping(self):
+        initial=self.m.model_review_head(self.archive)
+        store=self.m.ReviewCursorStore(self.root/'cursor.sqlite')
+        cursor=store.initialize(initial)
+        first=self.append_reviews(1)[0]
+        latest=first['generated_at']
+        self.fixture.m.ObservationArchive(self.archive).append(
+            dict(kind='test_nonreview',identity='8'*64,generated_at=latest+1))
+        second=self.append_reviews(1)[0]
+        batch=self.m.pending_model_reviews_after_cursor(self.archive,cursor=store,limit=8)
+        self.assertEqual(len(batch.reviews),2)
+        cursor=store.advance(expected_cursor=cursor.cursor_sequence,review=batch.reviews[1],
+            head=batch.head,next_pending_sequence=batch.reviews[0].sequence)
+        self.assertEqual(cursor.cursor_sequence,initial.sequence)
+        self.assertEqual([item[0] for item in cursor.consumed_reviews],[second['seq']])
+        batch=self.m.pending_model_reviews_after_cursor(self.archive,cursor=store,limit=8)
+        self.assertEqual([item.sequence for item in batch.reviews],[first['seq']])
+        cursor=store.advance(expected_cursor=cursor.cursor_sequence,review=batch.reviews[0],
+            head=batch.head,next_pending_sequence=None)
         self.assertEqual(cursor.cursor_sequence,batch.head.sequence)
         self.assertEqual(cursor.consumed_reviews,())
 
@@ -126,10 +187,12 @@ class ReviewQueueTests(unittest.TestCase):
         cursor=store.initialize(initial)
         self.append_reviews(1)
         first=self.m.pending_model_reviews(self.archive,after_sequence=cursor.cursor_sequence)
-        advanced=store.advance(expected_cursor=cursor.cursor_sequence,review=first.reviews[0],head=first.head)
+        advanced=store.advance(expected_cursor=cursor.cursor_sequence,review=first.reviews[0],head=first.head,
+            next_pending_sequence=None)
         self.assertGreater(advanced.observed_head.sequence,initial.sequence)
         with self.assertRaises(self.m.ReviewQueueError):
-            store.advance(expected_cursor=advanced.cursor_sequence,review=first.reviews[0],head=first.head)
+            store.advance(expected_cursor=advanced.cursor_sequence,review=first.reviews[0],head=first.head,
+                next_pending_sequence=None)
 
     def test_existing_six_column_cursor_is_read_and_upgraded_only_when_advanced(self):
         initial=self.m.model_review_head(self.archive)
@@ -150,7 +213,8 @@ class ReviewQueueTests(unittest.TestCase):
         self.assertEqual(state.consumed_reviews,())
         self.append_reviews(1)
         batch=self.m.pending_model_reviews(self.archive,after_sequence=state.cursor_sequence)
-        advanced=store.advance(expected_cursor=state.cursor_sequence,review=batch.reviews[0],head=batch.head)
+        advanced=store.advance(expected_cursor=state.cursor_sequence,review=batch.reviews[0],head=batch.head,
+            next_pending_sequence=None)
         self.assertEqual(advanced.cursor_sequence,batch.reviews[0].sequence)
         with closing(sqlite3.connect(path)) as database:
             columns=tuple(row[1] for row in database.execute('PRAGMA table_info(state)'))
@@ -193,7 +257,8 @@ class ReviewQueueTests(unittest.TestCase):
         self.append_reviews(1)
         batch=self.m.pending_model_reviews(self.archive,after_sequence=initial.sequence)
         with self.assertRaises(self.m.ReviewQueueError):
-            store.advance(expected_cursor=initial.sequence-1,review=batch.reviews[0],head=batch.head)
+            store.advance(expected_cursor=initial.sequence-1,review=batch.reviews[0],head=batch.head,
+                next_pending_sequence=None)
         with closing(sqlite3.connect(path)) as database:
             columns=tuple(row[1] for row in database.execute('PRAGMA table_info(state)'))
         self.assertEqual(columns,('version','cursor_sequence','head_sequence','head_digest','updated_at',
