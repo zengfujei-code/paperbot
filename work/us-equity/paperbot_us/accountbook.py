@@ -17,6 +17,10 @@ from .risk import _identity
 
 class BookError(RuntimeError): pass
 
+LEGACY_CODE_SHA256=frozenset({
+    'bbbc50d31378b44530d44b2c67ce4ff718548fe7dababb66b7f0c9d5ec038ad3',
+})
+
 
 def _json(value):
     def encode(v):
@@ -187,7 +191,8 @@ class AccountBook:
         row=db.execute('SELECT payload,digest FROM snapshots WHERE sequence=?',(sequence,)).fetchone()
         if row is None: raise BookError('accounting_snapshot_missing')
         record=decode_json(row['payload'])
-        if record['code_sha256']!=code_hash(): raise BookError('accounting_replay_source_mismatch')
+        if record['code_sha256'] not in {code_hash()}|LEGACY_CODE_SHA256:
+            raise BookError('accounting_replay_source_mismatch')
         inputs=record['inputs'];w=inputs['window'];a=inputs['account']
         window=ActivityWindow(**w,activities=tuple(event for event,_ in events[:record['activity_count']]))
         account=AccountSnapshot(**{k:v for k,v in a.items() if k!='positions'},positions=tuple(AccountMark(**p) for p in a['positions']))

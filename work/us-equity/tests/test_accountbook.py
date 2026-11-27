@@ -2,7 +2,9 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
+import hashlib
 import importlib
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -81,6 +83,16 @@ class AccountBookTests(unittest.TestCase):
         receipt=self.refresh()
         with patch.object(self.m,'code_hash',return_value='1'*64):
             with self.assertRaises(self.m.BookError): self.book.replay(receipt.sequence)
+
+    def test_known_original_accounting_epoch_remains_replayable(self):
+        receipt=self.refresh()
+        with closing(sqlite3.connect(self.path)) as db:
+            raw=db.execute('SELECT payload FROM snapshots WHERE sequence=1').fetchone()[0]
+            record=json.loads(raw);record['code_sha256']=next(iter(self.m.LEGACY_CODE_SHA256))
+            payload=json.dumps(record,sort_keys=True,separators=(',',':'))
+            digest=hashlib.sha256(('0'*64+'\0'+payload).encode()).hexdigest()
+            db.execute('UPDATE snapshots SET payload=?,digest=? WHERE sequence=1',(payload,digest));db.commit()
+        self.assertEqual(self.book.replay(1),receipt.result)
 
     def test_digest_lookup_returns_the_exact_historical_receipt_and_refuses_missing_identity(self):
         self.assertTrue(hasattr(self.book,'snapshot_by_digest'),'decision/account continuity requires exact digest lookup')
