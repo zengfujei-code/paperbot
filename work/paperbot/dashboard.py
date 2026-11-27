@@ -586,6 +586,9 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None,
             execution_enabled=value.get('execution_enabled') is True and status not in (
                 'authorization_unavailable','continuity_unavailable','strategy_changed','cycle_unavailable'),
             pilot_status=status)
+        daily_limit=value.get('max_daily_entries')
+        if type(daily_limit) is int and 1<=daily_limit<=20:
+            result['daily_entry_limit']=daily_limit
         started=_number(value.get('started_at'))
         if started is not None and 0<started<=generated:result.update(observing_started_at=started,paper_started_at=started)
         current=value.get('accounting_ok') is True
@@ -1290,6 +1293,7 @@ def public_us_status(snapshot: dict[str, Any]) -> dict[str, Any]:
         accounting_ok=snapshot.get('accounting_ok') is True,
         account_snapshot_current=snapshot.get('account_snapshot_current') is True,
         account_observed_at=snapshot.get('account_observed_at'),
+        daily_entry_limit=snapshot.get('daily_entry_limit'),
         equity_usd=snapshot.get('equity_usd'), cash_usd=snapshot.get('cash_usd'),
         profit_usd=snapshot.get('profit_usd'), return_pct=snapshot.get('return_pct'),
         positions_count=snapshot.get('positions_count'),
