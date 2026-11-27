@@ -100,6 +100,18 @@ class DecisionJournalTests(unittest.TestCase):
             db.execute("UPDATE events SET digest='broken' WHERE sequence=1");db.commit()
         with self.assertRaises(self.m.DecisionError):self.store.verify()
 
+    def test_pinned_pre_upgrade_code_epoch_remains_verifiable(self):
+        self.append()
+        with closing(sqlite3.connect(self.path)) as db:
+            previous,payload,digest=db.execute(
+                'SELECT previous_digest,payload,digest FROM events WHERE sequence=1').fetchone()
+            value=json.loads(payload);value['code_sha256']=next(iter(self.m.LEGACY_CODE_SHA256))
+            raw=_json(value)
+            digest=hashlib.sha256(previous.encode()+b'\0'+raw.encode()).hexdigest()
+            db.execute('UPDATE events SET payload=?,digest=? WHERE sequence=1',(raw,digest));db.commit()
+        self.assertEqual(self.store.verify(),
+                         dict(events=1,decisions=1,integrity_verified=True))
+
     def test_clock_rollback_is_a_durable_veto_with_separate_observed_and_audit_time(self):
         first=self.append();self.now-=timedelta(seconds=1)
         second=self.append(self.frame(now=self.now))

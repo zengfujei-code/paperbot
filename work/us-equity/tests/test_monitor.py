@@ -149,5 +149,11 @@ class ObservationTests(unittest.TestCase):
         self.history=[{**canceled,'status':'filled','filled_qty':'1','filled_avg_price':'200','filled_at':'2026-10-23T17:00:01Z'}]
         self.assertFalse(self.run_once()['accounting_ok'])
 
+    def test_unreconciled_business_state_is_not_a_failed_observation(self):
+        self.assertEqual(self.m.observation_exit_code(dict(status='observing')),0)
+        self.assertEqual(self.m.observation_exit_code(dict(status='account_unreconciled')),0)
+        self.assertEqual(self.m.observation_exit_code(dict(status='account_unavailable')),1)
+        self.assertEqual(self.m.observation_exit_code(dict(status='audit_unavailable')),1)
+
 
 if __name__=='__main__': unittest.main()

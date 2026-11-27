@@ -182,6 +182,26 @@ class BookContinuityTests(unittest.TestCase):
             with self.assertRaises(self.m.ContinuityError):
                 self.m.replay_continuity(replay=self.replay,book=self.new_book,journal=self.journal)
 
+    def test_pinned_pre_upgrade_continuity_epoch_remains_verifiable(self):
+        receipt=self.carry()
+        with closing(sqlite3.connect(self.journal)) as db:
+            rows=db.execute('SELECT payload FROM observations ORDER BY seq').fetchall()
+        legacy=next(iter(self.m.LEGACY_CODE_SHA256));target=self.f.root/'legacy-continuity.sqlite'
+        archive=ObservationArchive(target)
+        first=json.loads(rows[0][0]);first['code_sha256']=legacy
+        first=archive.append(first)
+        second=json.loads(rows[1][0]);second['code_sha256']=legacy;second['proof_sha256']=first['audit_sha256']
+        archive.append(second)
+        restored=self.m.replay_continuity(replay=self.replay,book=self.new_book,journal=target)
+        self.assertEqual(restored.anchor,receipt.anchor)
+
+    def test_only_a_pinned_legacy_replay_validator_may_differ(self):
+        stored=dict(validator_sha256=next(iter(self.m.LEGACY_REPLAY_VALIDATOR_SHA256)),value='same')
+        self.assertTrue(self.m._same_original(stored,dict(validator_sha256='f'*64,value='same')))
+        self.assertFalse(self.m._same_original(stored,dict(validator_sha256='f'*64,value='changed')))
+        self.assertFalse(self.m._same_original(dict(validator_sha256='f'*64,value='same'),
+                                               dict(validator_sha256='e'*64,value='same')))
+
     def test_unknown_rehashed_proof_fields_cannot_enter_a_continuity_replay(self):
         self.assertTrue(hasattr(self.m,'replay_continuity'),'strict continuity replay required')
         self.carry()

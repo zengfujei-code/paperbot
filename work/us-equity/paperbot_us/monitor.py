@@ -255,6 +255,11 @@ def observe_once(*,reader,archive,publish,scan_archive,clock=None):
     return report
 
 
+def observation_exit_code(result):
+    """Separate a recorded business state from a failed observation run."""
+    return 0 if result.get('status') in ('observing','account_unreconciled') else 1
+
+
 def main():
     parser=argparse.ArgumentParser(description='Paper account GET-only observation; no orders')
     parser.add_argument('--archive',required=True);parser.add_argument('--scan-archive',required=True);parser.add_argument('--publish',required=True)
@@ -263,7 +268,7 @@ def main():
         result=observe_once(reader=AccountReader.from_environment(),archive=ObservationArchive(args.archive),
                             publish=args.publish,scan_archive=args.scan_archive)
         print(_json(dict(status=result['status'],phase='observing',orders_submitted=0)),flush=True)
-        return 0 if result['accounting_ok'] else 1
+        return observation_exit_code(result)
     except Exception:
         print(_json(dict(status='observation_unavailable',orders_submitted=0)),flush=True)
         return 1

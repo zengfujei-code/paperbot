@@ -40,6 +40,8 @@ class ModelRunnerTests(unittest.TestCase):
         records=self.records();self.assertEqual([r['kind'] for r in records],['model_attempt','model_review'])
         source=self.m.source_decision(self.root/'decisions.sqlite',records[1]['source_identity'])
         self.assertEqual(self.m.replay_review(records[1],source)['reason'],result['decisions'][0]['reason'])
+        legacy=dict(records[1]);legacy['code_sha256']=next(iter(self.m.LEGACY_CODE_SHA256))
+        self.assertEqual(self.m.replay_review(legacy,source)['reason'],result['decisions'][0]['reason'])
         records[1]['request']['max_tokens']=500
         with self.assertRaises(ValueError): self.m.replay_review(records[1],source)
 
@@ -107,10 +109,10 @@ class ModelRunnerTests(unittest.TestCase):
 
     def test_daily_budget_counts_committed_attempts_even_without_response(self):
         journal=self.m.ObservationArchive(self.root/'model.sqlite')
-        for n in range(60):
+        for n in range(self.m.DAILY_LIMIT):
             journal.append(dict(kind='model_attempt',identity=f'{n:064x}',generated_at=self.now.timestamp()-7200+n))
         result=self.run_once();self.assertEqual(result['status'],'budget_exhausted');self.assertEqual(self.client.calls,[])
-        self.assertEqual(result['attempts_today'],60)
+        self.assertEqual(result['attempts_today'],self.m.DAILY_LIMIT)
 
     def test_slow_commit_cannot_shorten_actual_call_cooldown(self):
         original=self.m.ObservationArchive.append

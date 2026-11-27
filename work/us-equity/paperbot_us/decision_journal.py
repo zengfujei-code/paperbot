@@ -28,6 +28,13 @@ MAX_BYTES=256*1024*1024
 class DecisionError(RuntimeError):pass
 
 
+LEGACY_CODE_SHA256=frozenset({
+    # The original 90-entry paper ledger remains a valid historical epoch after
+    # the replay worker added regular-session feature support.
+    'c4836bf228e36a3c49cf503211b41e28a0f34ea4eaec5c18b76d6ecab59eee33',
+})
+
+
 def _hash(value):return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -505,7 +512,8 @@ class DecisionJournal:
                 raise ValueError('decision chain integrity mismatch')
             value=strict_json(row['payload']);_identity(row['identity']);at=utc_time(row['recorded_at'])
             _validate_event(value)
-            if (value['schema']!=1 or value['code_sha256']!=code or value['identity']!=row['identity']
+            if (value['schema']!=1 or value['code_sha256'] not in {code}|LEGACY_CODE_SHA256
+                    or value['identity']!=row['identity']
                     or value['kind']!=row['kind'] or value['recorded_at']!=row['recorded_at']
                     or (last_time is not None and at<last_time)):raise ValueError('decision event binding mismatch')
             if value['kind']=='decision':

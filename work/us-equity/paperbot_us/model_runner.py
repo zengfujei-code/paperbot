@@ -16,9 +16,13 @@ from .monitor import ObservationArchive,_publish
 from .runner import _exclusive
 from .shadow import MAX_ANALYSIS_SYMBOLS,replay_decision,_version as quant_version
 
-DAILY_LIMIT=60
+DAILY_LIMIT=500
 HOURLY_LIMIT=20
 MIN_INTERVAL=60
+LEGACY_CODE_SHA256=frozenset({
+    'a998053cc2db295446a19b01986678f3db6d73b5ac4ccda5a9a7e9a13ca815bf',
+    'f8507a76805e226162911b61cac6081d11bcbaef924c1c73553f3548fd742175',
+})
 
 
 def _json(value): return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
@@ -65,7 +69,8 @@ def _summary(record):
 
 def replay_review(record,source):
     replay_decision(source)
-    if (record['kind']!='model_review' or record['code_sha256']!=_version()
+    if (record['kind']!='model_review'
+            or record['code_sha256'] not in {_version()}|LEGACY_CODE_SHA256
             or record['prompt_version']!=PROMPT_VERSION or record['source_identity']!=source['identity']
             or record['source_sha256']!=source['audit_sha256']
             or record['request']!=request_for(source,historical=record['historical'])

@@ -22,6 +22,27 @@ from .replay_bridge import strict_json
 class ContinuityError(RuntimeError): pass
 
 
+LEGACY_CODE_SHA256=frozenset({
+    # Continuity completed under the original replay worker before support for
+    # regular-session feature archives was deployed.
+    '7be40cd5bb2e9026000e04aeaf96ebf65f631b624d107ff7aa345f9bb278bb3f',
+})
+
+LEGACY_REPLAY_VALIDATOR_SHA256=frozenset({
+    # The original witness remains byte-equivalent after removing this
+    # validator identity; only the offline worker implementation changed.
+    '44ac368944a76bfcc922d336e813d427cfcf1668e5655525c47f627149e9c065',
+})
+
+
+def _same_original(stored,current):
+    if type(stored) is not dict or type(current) is not dict:return False
+    if stored==current:return True
+    if stored.get('validator_sha256') not in LEGACY_REPLAY_VALIDATOR_SHA256:return False
+    return ({k:v for k,v in stored.items() if k!='validator_sha256'}
+            =={k:v for k,v in current.items() if k!='validator_sha256'})
+
+
 def code_hash():
     digest=hashlib.sha256()
     for name in ('book_continuity.py','bootstrap.py','accountbook.py','accounting.py','orders.py','broker.py','data.py'):
@@ -148,14 +169,16 @@ def replay_continuity(*,replay,book,journal):
                    'execution_enabled paper_started_at observing_started_at')
         if proof['kind']!='book_continuity_proof' or done['kind']!='book_continuity_complete': raise ValueError('continuity kinds')
         for value in (proof,done):
-            if (type(value['schema']) is not int or value['schema']!=1 or value['code_sha256']!=code_hash()
+            if (type(value['schema']) is not int or value['schema']!=1
+                    or value['code_sha256'] not in {code_hash()}|LEGACY_CODE_SHA256
                     or value['execution_enabled'] is not False or value['paper_started_at'] is not None
                     or type(value['generated_at']) not in (int,float)):
                 raise ValueError('continuity version or authority mismatch')
         if (proof['observing_started_at']!=proof['generated_at'] or done['observing_started_at']!=proof['generated_at']
                 or not proof['generated_at']<=done['generated_at']): raise ValueError('continuity times')
-        original=replay.replay()
-        if original.digest!=proof['original_sha256'] or original.read()!=proof['original']:
+        original=replay.replay();current_original=original.read()
+        if (not _same_original(proof['original'],current_original)
+                or hashlib.sha256(_json(proof['original']).encode()).hexdigest()!=proof['original_sha256']):
             raise ValueError('original continuity witness changed')
         if proof['anchor']!=proof['original']['anchor'] or proof['ledger_verified_empty'] is not True:
             raise ValueError('original continuity anchor changed')
