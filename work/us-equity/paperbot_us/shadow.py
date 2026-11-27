@@ -26,6 +26,11 @@ MAX_ANALYSIS_SYMBOLS = 12
 AGGRESSIVE_SCAN_LOOKBACK_BATCHES = 12
 AGGRESSIVE_MAX_ANALYSIS_SYMBOLS = 24
 AGGRESSIVE_RESEARCH_POLICY = ReferencePolicy(entry_rsi_min=40,entry_rsi_max=80,min_volume_ratio=.9)
+LEGACY_CODE_SHA256=frozenset({
+    # Frozen breadth campaign source. The exact inputs are recomputed below;
+    # this does not authorize unknown or partially matching archives.
+    '23dedf526a8231b047e63dbadd250c074ab2bbc6032b4288839ff281831f2f66',
+})
 
 
 def _json(value):
@@ -70,7 +75,8 @@ def replay_decision(record):
     policy = (AGGRESSIVE_RESEARCH_POLICY if record.get('policy') == policy_record(AGGRESSIVE_RESEARCH_POLICY)
               else ReferencePolicy())
     if (record.get('kind')!='decision' or record.get('reason')!='rules_evaluated'
-            or record.get('code_sha256')!=_version() or record.get('policy')!=policy_record(policy)):
+            or record.get('code_sha256') not in {_version()}|LEGACY_CODE_SHA256
+            or record.get('policy')!=policy_record(policy)):
         raise ValueError('unsupported shadow replay')
     raw=record['calendar']
     sessions=[Session(date.fromisoformat(s['day']),s['opens'],s['closes']) for s in raw['sessions']]

@@ -110,6 +110,19 @@ class ShadowTests(unittest.TestCase):
             self.assertEqual(decision['policy']['entry_rsi_max'],80)
             self.assertEqual(self.m.replay_decision(decision)['final_action'],'hold')
 
+    def test_exact_frozen_breadth_source_replays_but_unknown_source_is_refused(self):
+        self.run_once()
+        with closing(sqlite3.connect(self.root/'decisions.sqlite')) as db:
+            decision = next(json.loads(raw) for raw, in db.execute(
+                'SELECT payload FROM observations') if json.loads(raw)['kind']=='decision')
+        frozen=dict(decision)
+        frozen['code_sha256']='23dedf526a8231b047e63dbadd250c074ab2bbc6032b4288839ff281831f2f66'
+        self.assertEqual(self.m.replay_decision(frozen)['final_action'],'hold')
+        unknown=dict(frozen)
+        unknown['code_sha256']='f'*64
+        with self.assertRaises(ValueError):
+            self.m.replay_decision(unknown)
+
     def test_a_newer_rejected_symbol_does_not_reenter_from_an_older_scan(self):
         self.now += timedelta(seconds=25)
         self.append_scan(('AAPL',), quote=False)
