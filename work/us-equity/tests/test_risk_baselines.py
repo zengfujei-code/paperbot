@@ -249,7 +249,7 @@ class RiskBaselineTests(unittest.TestCase):
     def test_exact_historical_risk_code_fingerprint_replays(self):
         self.observe()
         self.marked('2026-10-23T15:00:00+00:00')
-        historical = '485e61e4282c718b3b1626af36a274b1c4ac0f153c4a8f34c53726a90182ff5e'
+        historical = '520948d5abf02c4d1ba0da8eea1adc3e00e18cc1c2d7f0d4c9aafda5cc1e3f45'
         original_append = self.store.archive.append
         def append_historical(row):
             row['code_sha256'] = historical

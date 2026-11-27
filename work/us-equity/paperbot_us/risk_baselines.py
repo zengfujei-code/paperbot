@@ -40,6 +40,8 @@ LEGACY_CODE_SHA256=frozenset({
     # Historical observations remain replayable after native execution and
     # review scheduling changed; every state transition is still recomputed.
     '485e61e4282c718b3b1626af36a274b1c4ac0f153c4a8f34c53726a90182ff5e',
+    # The paper pilot's deployed epoch before the pinned review bridge.
+    '520948d5abf02c4d1ba0da8eea1adc3e00e18cc1c2d7f0d4c9aafda5cc1e3f45',
 })
 
 
