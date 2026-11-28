@@ -19,6 +19,9 @@ class BookError(RuntimeError): pass
 
 LEGACY_CODE_SHA256=frozenset({
     'bbbc50d31378b44530d44b2c67ce4ff718548fe7dababb66b7f0c9d5ec038ad3',
+    # Exact live epoch after the risk cap and observer changes. Replay still
+    # recomputes every snapshot and rejects any modified source.
+    '012bf1ceada3667683cdddbde25957fd30799f6b2a687ad703b5630cd643eec6',
 })
 
 
