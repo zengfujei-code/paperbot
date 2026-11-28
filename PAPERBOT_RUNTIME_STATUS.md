@@ -38,6 +38,9 @@ The pinned source manifest SHA256 is
 - The latest four live DeepSeek reviews replay 4/4 through the production
   router. A cursor simulation consumes all four and converges the cursor from
   1630 to the current model head 1634 without skipping.
+- Holdings, analysis symbols, and DeepSeek decisions now include a short
+  Chinese company or ETF description. Known symbols use curated descriptions;
+  unknown symbols are labelled `中文简介暂未收录` rather than guessed.
 - Windows and Ubuntu full suites each pass 776 tests.
 - A pilot cycle consumes at most four verified reviews, continuing only through
   safe outcomes such as hold, stale input, cooldown, and duplicates. Any order

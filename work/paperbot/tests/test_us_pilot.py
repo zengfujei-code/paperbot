@@ -25,6 +25,19 @@ class PilotDashboardTests(unittest.TestCase):
         self.assertTrue(r['execution_enabled']);self.assertEqual(r['holdings'][0]['symbol'],'AAPL')
         self.assertFalse(r['formal_strategy_accepted']);self.assertNotIn('PRIVATE',json.dumps(r))
 
+    def test_known_company_profile_is_public_and_unknown_symbols_are_labelled(self):
+        self.value['holdings'][0]['symbol']='TIMB'
+        known=self.read()
+        profile={row['symbol']:row for row in known['company_profiles']}['TIMB']
+        self.assertEqual(profile['name'],'TIM S.A.')
+        self.assertIn('电信',profile['description'])
+        self.assertEqual(profile['asset_type'],'stock')
+        self.assertNotIn('PRIVATE',json.dumps(known))
+        self.value['holdings'][0]['symbol']='UNLISTED'
+        unknown=self.read()
+        fallback={row['symbol']:row for row in unknown['company_profiles']}['UNLISTED']
+        self.assertEqual(fallback['description'],'中文简介暂未收录。')
+
     def test_stale_dead_worker_or_wrong_profit_never_show_verified_pnl(self):
         for change in (dict(generated_at=self.now-1001),dict(profit_usd=5),dict(live_authorized=True),dict(mode='live')):
             original=dict(self.value);self.value.update(change)
