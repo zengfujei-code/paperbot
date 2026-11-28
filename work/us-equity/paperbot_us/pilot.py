@@ -36,6 +36,7 @@ class PilotError(RuntimeError):pass
 
 
 REVIEW_BATCH_LIMIT=8
+OPEN_REVIEW_BATCH_LIMIT=4
 REVIEW_FAILURE_STATUSES=frozenset(('review_cursor_uninitialized','review_cursor_unavailable',
     'review_queue_unavailable','review_replay_unavailable'))
 
@@ -547,15 +548,42 @@ class PilotCoordinator:
         if close_recheck:return self._report('risk_veto',reasons=('close_account_recheck',),cycle=cycle)
         try:self.authorization.verify(policy=self.policy,limits=self.limits,now=self.now())
         except Exception:return self._report('trial_complete',cycle=cycle)
-        try:source,review,batch=self._next_review(opening=True,cycle=cycle)
-        except PilotError as error:
-            status=str(error)
-            if status not in REVIEW_FAILURE_STATUSES:
-                status='review_queue_unavailable'
-            return self._report(status,cycle=cycle)
-        except Exception:
-            return self._report('review_queue_unavailable',cycle=cycle)
-        if source is None:return self._report('waiting_for_model',cycle=cycle)
+        return self._open_reviews(cycle=cycle,control=control)
+
+    def _open_reviews(self,*,cycle,control):
+        """Process a bounded number of verified reviews in one cycle.
+
+        Every review still gets its own pinned replay, freshness checks,
+        strategy binding, quote reads and independent risk evaluation. Only
+        safe non-action outcomes (hold, stale, cooldown, duplicate) are
+        consumed in sequence; the first order attempt, veto, missing input or
+        operator-control change ends the batch immediately.
+        """
+        processed=0;last=None
+        while processed<OPEN_REVIEW_BATCH_LIMIT:
+            if processed:
+                try:current=self.controls.read(now=self.now())
+                except Exception:return self._report('cycle_unavailable',cycle=cycle)
+                if current.digest!=control.digest:break
+            try:source,review,batch=self._next_review(opening=True,cycle=cycle)
+            except PilotError as error:
+                status=str(error)
+                if status not in REVIEW_FAILURE_STATUSES:status='review_queue_unavailable'
+                return self._report(status,cycle=cycle)
+            except Exception:return self._report('review_queue_unavailable',cycle=cycle)
+            if source is None:
+                if last is None:return self._report('waiting_for_model',cycle=cycle)
+                return self._report(last['status'],**last['kwargs'],cycle=cycle)
+            outcome=self._process_review(source,review,batch,cycle,control)
+            processed+=1
+            if outcome['stop']:
+                report_cycle=None if outcome.get('detach_cycle') is True else cycle
+                return self._report(outcome['status'],**outcome['kwargs'],cycle=report_cycle)
+            last=outcome
+        if last is None:return self._report('waiting_for_model',cycle=cycle)
+        return self._report(last['status'],**last['kwargs'],cycle=cycle)
+
+    def _process_review(self,source,review,batch,cycle,control):
         proof=source.read()
         q=proof['quant']['record'];symbol=q['symbol'];model=proof['model']['record']
         now=self.now().timestamp()
@@ -563,12 +591,12 @@ class PilotCoordinator:
                 or not q['generated_at'] <= model['generated_at'] <= now
                 or not 0 <= now - q['bar_ends_at'] <= 1020):
             failed=self._advance_verified_review(review,batch)
-            if failed is not None:return self._report(failed,cycle=cycle)
-            return self._report('expired',symbol=symbol,reasons=('model_input_stale',),cycle=cycle)
+            if failed is not None:return dict(status=failed,kwargs={},stop=True)
+            return dict(status='expired',kwargs=dict(symbol=symbol,reasons=('model_input_stale',)),stop=False)
         if strategy_digest(source)!=self.policy.policy.strategy_sha256:
             failed=self._advance_verified_review(review,batch)
-            if failed is not None:return self._report(failed,cycle=cycle)
-            return self._report('risk_veto',symbol=symbol,reasons=('strategy_changed',),cycle=cycle)
+            if failed is not None:return dict(status=failed,kwargs={},stop=True)
+            return dict(status='risk_veto',kwargs=dict(symbol=symbol,reasons=('strategy_changed',)),stop=True)
         action=model['receipt']['action']
         records=self.ledger.all_orders()
         groups=project_groups(records)
@@ -576,19 +604,16 @@ class PilotCoordinator:
         closing=bool(owned) and action=='sell' and q['exit_candidate']
         if not closing and (action!='buy' or not q['entry_candidate']):
             failed=self._advance_verified_review(review,batch)
-            if failed is not None:return self._report(failed,cycle=cycle)
-            return self._report('observing_signal',symbol=symbol,action='hold' if owned else 'wait',cycle=cycle)
+            if failed is not None:return dict(status=failed,kwargs={},stop=True)
+            return dict(status='observing_signal',
+                kwargs=dict(symbol=symbol,action='hold' if owned else 'wait'),stop=False)
         symbols={p.symbol for p in self.book.snapshot().account.positions}|{symbol}
         symbols|={r['intent']['symbol'] for r in records if r['state'] in ACTIVE}
         try:
-            if closing:
-                quotes=self._closing_quotes(symbols)
-            else:
-                raw,quotes=self._quotes(symbols)
+            if closing:quotes=self._closing_quotes(symbols)
+            else:raw,quotes=self._quotes(symbols)
             view=self._view(cycle,quotes,symbol,control)
-        except Exception:return self._report('inputs_unavailable',symbol=symbol,cycle=cycle)
-        # Quantitative exits and account loss exits use the owned stop-cancel /
-        # fresh terminal / cleanup protocol, never a competing sell reservation.
+        except Exception:return dict(status='inputs_unavailable',kwargs=dict(symbol=symbol),stop=True)
         if closing:
             plan=prepare_close(ledger=self.ledger,prepared=view,family_id=owned[0].family_id,
                 calendar=self.calendar,now=self.now(),reason='quantitative')
@@ -600,37 +625,35 @@ class PilotCoordinator:
                 NativeCloseGateway(self.broker).request(self.ledger,plan,decision=decision,journal=self.decisions,
                     controls=self.controls,control_snapshot=control,limits=self.limits,calendar=self.calendar,
                     book=self.book,baselines=self.baselines,sources=self.sources)
-                return self._report('close_requested',symbol=symbol,action='sell',cycle=None)
+                return dict(status='close_requested',kwargs=dict(symbol=symbol,action='sell'),stop=True,detach_cycle=True)
             failed=self._advance_verified_review(review,batch)
-            if failed is not None:return self._report(failed,cycle=cycle)
-            return self._report('risk_veto',symbol=symbol,reasons=outcome['vetoes'],cycle=cycle)
+            if failed is not None:return dict(status=failed,kwargs={},stop=True)
+            return dict(status='risk_veto',kwargs=dict(symbol=symbol,reasons=outcome['vetoes']),stop=True)
         now=self.now();day=now.astimezone(ZoneInfo('America/New_York')).date()
         entries=[r for r in self.ledger.all_orders() if r.get('native_entry') is not None
             and utc_time(r['created_at']).astimezone(ZoneInfo('America/New_York')).date()==day]
         if len(entries)>=self.policy.policy.max_daily_entries:
             failed=self._advance_verified_review(review,batch)
-            if failed is not None:return self._report(failed,cycle=cycle)
-            return self._report('daily_entry_limit',symbol=symbol,cycle=cycle)
+            if failed is not None:return dict(status=failed,kwargs={},stop=True)
+            return dict(status='daily_entry_limit',kwargs=dict(symbol=symbol),stop=True)
         if recent_same_symbol_entry(records,symbol=symbol,now=now):
             failed=self._advance_verified_review(review,batch)
-            if failed is not None:return self._report(failed,cycle=cycle)
-            return self._report('symbol_cooldown',symbol=symbol,cycle=cycle)
+            if failed is not None:return dict(status=failed,kwargs={},stop=True)
+            return dict(status='symbol_cooldown',kwargs=dict(symbol=symbol),stop=False)
         identity=_hash(_json(['paper-pilot-entry-v2',symbol,q['bar_ends_at'],strategy_digest(source),
             source.read()['model']['digest']]))
         if any(r['intent_id']==identity for r in self.ledger.all_orders()):
             failed=self._advance_verified_review(review,batch)
-            if failed is not None:return self._report(failed,cycle=cycle)
-            return self._report('signal_already_processed',symbol=symbol,cycle=cycle)
+            if failed is not None:return dict(status=failed,kwargs={},stop=True)
+            return dict(status='signal_already_processed',kwargs=dict(symbol=symbol),stop=False)
         ask=Decimal(str(raw[symbol].ask));tick=Decimal('.01') if ask>=1 else Decimal('.0001')
-        # $750 target within $1,000 hard per-symbol/order cap; whole shares,
-        # 2% stop plus modeled round-trip cost still checked independently.
         price=ask.quantize(tick,rounding=ROUND_DOWN)
         stop=(price*Decimal('.98')).quantize(tick,rounding=ROUND_DOWN)
         qty=int(Decimal('750')/price)
         if qty<1 or stop<=0:
             failed=self._advance_verified_review(review,batch)
-            if failed is not None:return self._report(failed,cycle=cycle)
-            return self._report('whole_share_budget',symbol=symbol,cycle=cycle)
+            if failed is not None:return dict(status=failed,kwargs={},stop=True)
+            return dict(status='whole_share_budget',kwargs=dict(symbol=symbol),stop=True)
         intent=OrderIntent(identity,symbol,'buy',qty,price,stop,now+timedelta(seconds=20))
         frame=capture_decision(source=source,prepared=view,intent=intent,policy=self.policy,controls=control,
             limits=self.limits,calendar=self.calendar,now=now,requested_action='buy',authorization_sha256=self.authorization.digest)
@@ -638,21 +661,19 @@ class PilotCoordinator:
         outcome=decision.read()['outcome']
         if outcome['action']!='buy':
             failed=self._advance_verified_review(review,batch)
-            if failed is not None:return self._report(failed,cycle=cycle)
-            return self._report('risk_veto',symbol=symbol,reasons=outcome['vetoes'],cycle=cycle)
+            if failed is not None:return dict(status=failed,kwargs={},stop=True)
+            return dict(status='risk_veto',kwargs=dict(symbol=symbol,reasons=outcome['vetoes']),stop=True)
         admit_entry(self.ledger,intent,decision=decision,sources=self._sources(view,cycle,control),now=self.now(),time_in_force='gtc')
-        # Admission changes reservations: reread actual account/ledger/quotes
-        # before the independent one-shot sender claims and rechecks again.
         cycle=self.reconciler.refresh();raw,quotes=self._quotes(symbols);view=self._view(cycle,quotes,symbol,control)
         row=NativePaperGateway(self.broker).submit(self.ledger,identity,controls=self.controls,
             control_snapshot=control,market_price_usd=str(raw[symbol].price),market_at=raw[symbol].trade_at,
             entry_sources=self._sources(view,cycle,control))
         self.decisions.observe_order(decision.sequence,ledger=self.ledger)
         if row is not None:
-            return self._report('entry_submitted',symbol=symbol,action='buy')
+            return dict(status='entry_submitted',kwargs=dict(symbol=symbol,action='buy'),stop=True,detach_cycle=True)
         failed=self._advance_verified_review(review,batch)
-        if failed is not None:return self._report(failed,cycle=cycle)
-        return self._report('entry_not_sent',symbol=symbol,cycle=cycle)
+        if failed is not None:return dict(status=failed,kwargs={},stop=True)
+        return dict(status='entry_not_sent',kwargs=dict(symbol=symbol),stop=True)
 
     def _account_risk_close(self,cycle,control):
         baseline=self.baselines.replay();account=self.book.snapshot().account

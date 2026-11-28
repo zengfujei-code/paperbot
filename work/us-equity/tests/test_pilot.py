@@ -565,6 +565,75 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(c._review_priority((buy_early,buy_late,hold)),buy_early)
         self.assertEqual(c._review_priority((buy_early,buy_late,sell_late,hold)),sell_late)
 
+    def test_open_cycle_consumes_safe_reviews_and_reports_the_last_one(self):
+        p=self.f;c=self.coordinator(review_cursor=self.review_cursor())
+        fake=object()
+        outcomes=[dict(status='observing_signal',kwargs=dict(symbol='MSFT',action='wait'),stop=False),
+                  dict(status='observing_signal',kwargs=dict(symbol='SPY',action='wait'),stop=False)]
+        next_calls=[]
+        def next_review(*,opening,cycle):
+            next_calls.append((opening,cycle))
+            return (fake,fake,fake) if len(next_calls)<=len(outcomes) else (None,None,None)
+        with patch.object(c,'_next_review',side_effect=next_review), \
+                patch.object(c,'_process_review',side_effect=outcomes) as process:
+            result=c._open_reviews(cycle=p.cycle,control=p.d.control)
+        self.assertEqual(result['status'],'observing_signal',result)
+        self.assertEqual(result['symbol'],'SPY')
+        self.assertEqual(process.call_count,2)
+        self.assertEqual(len(next_calls),3)
+        self.assertFalse(result['execution_enabled'])
+
+    def test_open_cycle_stops_after_one_order_attempt(self):
+        p=self.f;c=self.coordinator(review_cursor=self.review_cursor())
+        fake=object()
+        stop=dict(status='entry_submitted',kwargs=dict(symbol='SPY',action='buy'),
+                  stop=True,detach_cycle=True)
+        with patch.object(c,'_next_review',return_value=(fake,fake,fake)), \
+                patch.object(c,'_process_review',return_value=stop) as process:
+            result=c._open_reviews(cycle=p.cycle,control=p.d.control)
+        self.assertEqual(result['status'],'entry_submitted',result)
+        self.assertEqual(result['action'],'buy')
+        self.assertFalse(result['accounting_ok'])
+        self.assertEqual(process.call_count,1)
+
+    def test_risk_veto_stops_the_open_cycle_before_the_next_review(self):
+        p=self.f;c=self.coordinator(review_cursor=self.review_cursor())
+        fake=object()
+        stop=dict(status='risk_veto',kwargs=dict(symbol='SPY',reasons=('risk_veto',)),stop=True)
+        calls=[]
+        def next_review(*,opening,cycle):
+            calls.append(1);return fake,fake,fake
+        with patch.object(c,'_next_review',side_effect=next_review), \
+                patch.object(c,'_process_review',return_value=stop):
+            result=c._open_reviews(cycle=p.cycle,control=p.d.control)
+        self.assertEqual(result['status'],'risk_veto',result)
+        self.assertEqual(result['reasons'],['risk_veto'])
+        self.assertEqual(len(calls),1)
+
+    def test_missing_entry_quotes_stop_the_open_cycle(self):
+        p=self.f;c=self.coordinator(review_cursor=self.review_cursor())
+        fake=object()
+        stop=dict(status='inputs_unavailable',kwargs=dict(symbol='SPY'),stop=True)
+        with patch.object(c,'_next_review',return_value=(fake,fake,fake)), \
+                patch.object(c,'_process_review',return_value=stop):
+            result=c._open_reviews(cycle=p.cycle,control=p.d.control)
+        self.assertEqual(result['status'],'inputs_unavailable',result)
+
+    def test_expired_reviews_continue_until_the_batch_is_empty(self):
+        p=self.f;c=self.coordinator(review_cursor=self.review_cursor())
+        fake=object();calls=[]
+        def next_review(*,opening,cycle):
+            calls.append(1)
+            return (fake,fake,fake) if len(calls)<=4 else (None,None,None)
+        safe=dict(status='expired',kwargs=dict(symbol='MSFT',reasons=('model_input_stale',)),stop=False)
+        with patch.object(c,'_next_review',side_effect=next_review), \
+                patch.object(c,'_process_review',return_value=safe) as process:
+            result=c._open_reviews(cycle=p.cycle,control=p.d.control)
+        self.assertEqual(result['status'],'expired',result)
+        self.assertEqual(result['reasons'],['model_input_stale'])
+        self.assertEqual(process.call_count,4)
+        self.assertEqual(len(calls),4)
+
     def test_verified_review_uses_the_pinned_source_router(self):
         from paperbot_us.review_queue import ArchivePosition,ReviewReference
         p=self.f
