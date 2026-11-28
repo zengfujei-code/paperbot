@@ -10,6 +10,8 @@ Last verified: 2026-11-28 Asia/Shanghai
 | Dashboard runtime | `/opt/ai-papertrade/us-dashboard/releases/dashboard-20261128-protected-offsession` |
 | Shadow and model runtime | `/opt/ai-papertrade/us-monitor/releases/pinned-source-192dd63` |
 | Pinned source | `/opt/ai-papertrade/us-monitor/releases/pinned-source-192dd63` |
+| DeepSeek pinned-source binding | `/opt/ai-papertrade/us-monitor/pinned-source-192dd63.json` |
+| DeepSeek service timeout | 90 seconds |
 | Pilot configuration | `/opt/ai-papertrade/us-pilot/config-20261128-24a2907b.json` |
 | Pilot config SHA256 | `388972cd0ae1ef6741e3f77479570fbcca6348451c9ab50879295ff8024d988a` |
 | Public status | `http://47.119.129.255/us` |
@@ -31,6 +33,8 @@ The pinned source manifest SHA256 is
 - DeepSeek limits are 500 attempts per day and 60 per hour.
 - Existing quant and model records replay under the pinned source, including
   the latest reviewed candidate.
+- All 288 distinct symbols in the latest 300 successful quant decisions replay
+  under the DeepSeek service's pinned source; zero replay failures.
 - Windows and Ubuntu full suites each pass 776 tests.
 - A pilot cycle consumes at most four verified reviews, continuing only through
   safe outcomes such as hold, stale input, cooldown, and duplicates. Any order
