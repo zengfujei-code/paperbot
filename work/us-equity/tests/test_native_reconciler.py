@@ -60,6 +60,30 @@ class NativeReconcilerTests(unittest.TestCase):
         self.assertFalse(cycle.public_summary()['execution_enabled'])
         self.assertTrue(all(method=='GET' for method,_ in self.calls))
 
+    def test_slow_but_fresh_group_reads_complete_within_the_operational_deadline(self):
+        elapsed=[0.0]
+        increments={
+            '/v2/account/activities':2,
+            '/v2/orders':6,
+            '/v2/orders:by_client_order_id':6,
+            '/v2/orders/'+self.f.parent_id:6,
+            '/v2/positions':2,
+            '/v2/market':0,
+            '/v2/account':2,
+        }
+        original=self.transport
+        def delayed(method,url,headers,body):
+            path=urlsplit(url).path
+            elapsed[0]+=increments.get(path,0)
+            return original(method,url,headers,body)
+        self.broker._transport=delayed
+        reconciler=self.m.NativePaperReconciler(
+            broker=self.broker,ledger=self.f.ledger,book=self.book,
+            journal=self.f.f.path.with_name('slow-reconciliation.sqlite'),
+            calendar=self.f.f.calendar,clock=lambda:self.now,monotonic=lambda:elapsed[0])
+        cycle=reconciler.refresh()
+        self.assertTrue(cycle.ready_for_risk,cycle.findings)
+
     def test_missing_or_held_stop_never_passes_protection_even_when_money_reconciles(self):
         for status in ('held','pending_cancel','canceled','rejected'):
             with self.subTest(status=status):

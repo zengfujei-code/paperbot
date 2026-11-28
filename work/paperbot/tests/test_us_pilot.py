@@ -57,5 +57,21 @@ class PilotDashboardTests(unittest.TestCase):
         self.assertEqual(r['max_daily_entries'],8)
         self.assertEqual(r['entries_remaining_today'],7)
 
+    def test_last_verified_account_remains_visible_when_the_current_cycle_fails(self):
+        self.value.update(accounting_ok=False,status='reconciliation_pending',
+            reasons=['reconciliation_unavailable'],cash_usd=None,equity_usd=None,
+            profit_usd=None,return_pct=None,positions_count=None,open_orders_count=1,
+            last_verified_account=dict(account_observed_at=self.now-120,
+                cash_usd=9256.17,equity_usd=10119.69,profit_usd=119.69,return_pct=1.1969,
+                positions_count=1,open_orders_count=1,
+                holdings=[dict(symbol='TIMB',quantity=42,average_cost_usd=17.71,
+                    reference_price_usd=20.56,unrealized_usd=119.7)],
+                recent_trades=[],open_orders=[]))
+        r=self.read()
+        self.assertFalse(r['accounting_ok'])
+        self.assertEqual(r['last_verified_account']['equity_usd'],10119.69)
+        self.assertEqual(r['last_verified_account']['holdings'][0]['symbol'],'TIMB')
+        self.assertEqual(r['last_verified_account']['observed_at'],self.now-120)
+
 
 if __name__=='__main__':unittest.main()

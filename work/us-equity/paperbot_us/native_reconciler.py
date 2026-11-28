@@ -148,7 +148,11 @@ class NativePaperReconciler:
         self._monotonic=monotonic or time.monotonic
 
     def refresh(self):
-        now=utc_time(self._clock());deadline=self._monotonic()+25
+        # The flat order read and the owned nested stop proof are independent
+        # provider round trips. Keep a 40 second operational budget for the
+        # complete read, while the final activity snapshot still has to be at
+        # most 30 seconds old below.
+        now=utc_time(self._clock());deadline=self._monotonic()+40
         def check():
             if self._monotonic()>=deadline: raise ValueError('native reconciliation deadline')
         try:

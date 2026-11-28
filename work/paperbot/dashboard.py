@@ -360,6 +360,7 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
         account_observed_at=None,reconciliation_status=None,reconciliation_findings=[],reasons=[],
         review_cursor_sequence=None,review_head_sequence=None,review_backlog=None,
         max_daily_entries=None,entries_used_today=None,entries_remaining_today=None,
+        last_verified_account=None,
         analysis=read_us_analysis(now=now),model=read_us_model(now=now),
         scan=dict(status='unavailable',as_of=None,pool_size=None,checked_count=None,candidate_count=None))
     def read(target):
@@ -419,7 +420,9 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
         if started is not None and 0<started<=generated:result.update(observing_started_at=started,paper_started_at=started)
         # Reuse the existing explicit financial/stock allowlist. This is the
         # last verified book observation, labelled with its real timestamp.
-        details=_us_details({**value,'details_ok':True,'holdings_limited':value.get('positions_count',0)>20,
+        position_count=value.get('positions_count')
+        details=_us_details({**value,'details_ok':True,
+            'holdings_limited':type(position_count) is int and position_count>20,
             'history_window_limited':False},generated,generated,'a'*64,generated)
         fields=('equity_usd','cash_usd','profit_usd','return_pct')
         numbers={n:_number(value.get(n)) for n in fields}
@@ -477,6 +480,26 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
                         result['open_orders']=orders
             except (OSError,ValueError,TypeError,KeyError,OverflowError):
                 pass
+        last=value.get('last_verified_account')
+        if isinstance(last,dict):
+            observed=_number(last.get('account_observed_at'))
+            if observed is not None and 0<observed<=now:
+                last_details=_us_details({**last,'details_ok':True,
+                    'holdings_limited':last.get('positions_count',0)>20,
+                    'history_window_limited':False},observed,observed,'a'*64,observed)
+                last_numbers={n:_number(last.get(n)) for n in ('equity_usd','cash_usd','profit_usd','return_pct')}
+                last_good=(last_details.get('details_ok') is True
+                    and all(v is not None and abs(v)<=1e12 for v in last_numbers.values())
+                    and abs(last_numbers['equity_usd']-10000-last_numbers['profit_usd'])<.011
+                    and abs(last_numbers['profit_usd']/100-last_numbers['return_pct'])<.000001
+                    and abs(last_numbers['cash_usd']+sum(
+                        h['quantity']*h['reference_price_usd'] for h in last_details['holdings'])
+                        -last_numbers['equity_usd'])<.011)
+                if last_good:
+                    result['last_verified_account']={
+                        **last_numbers,**last_details,
+                        'observed_at':observed,'age_seconds':now-observed,'stale':True,
+                    }
         result['scan']=read_us_snapshot(US_STATUS_PATH,now=now,pilot_path=None)['scan']
         return result
     except (OSError,ValueError,TypeError,KeyError,OverflowError):return result
@@ -566,7 +589,7 @@ function paintAnalysis(a){if(!a||a.status==='unavailable')return;$('engineStatus
 function paintModel(m){if(!m||m.status==='unavailable')return;const states={reviewed:'已收到并留档 DeepSeek 分析。',waiting_for_new_bar:'等待新的有效行情，避免重复调用。',market_closed:'美股休市，定期模型调用已暂停。',input_unavailable:'行情不足或过期，暂不请求模型。',rate_limited:'已达到本时段调用限制，稍后继续。',budget_exhausted:'今日调用额度已用完，下一天恢复。',model_unavailable:'本次模型响应未通过核验，保持观望。'};$('modelStatus').textContent=states[m.status]||'模型状态待更新。';$('modelList').textContent=(m.decisions||[]).map(r=>r.symbol+'  ·  '+(r.current_at_display?'收盘行情复核':'历史复核')+'  ·  '+({buy:'偏向买入',sell:'偏向卖出',hold:'观望'}[r.action]||'观望')+'\n'+r.reason+'\n行情截至 '+date(r.bar_ends_at)+'  ·  复核时间 '+date(r.reviewed_at)+'\n最终观望：'+(r.vetoes.includes('model_outside_candidate')?'模型意见与量化候选不一致。':'历史辅助意见，实际动作以风控及执行记录为准。')).join('\n\n')||'暂无通过核验的模型复核记录。';$('modelUpdated').textContent='今日已占用 '+m.attempts_today+' / '+m.daily_limit+' 次调用额度 · 最近检查 '+date(m.generated_at)}
 function paintStocks(d){if(!d.details_ok)return;$('positions').textContent=d.positions_count+' 只';$('orders').textContent=d.open_orders_count+' 笔';$('holdingList').textContent=d.holdings.length?d.holdings.map(h=>h.symbol+'  ·  '+h.quantity+' 股\n成本 '+money(h.average_cost_usd)+'  /  参考现价 '+money(h.reference_price_usd)+' 美元\n参考浮动盈亏 '+(h.unrealized_usd>0?'+':'')+money(h.unrealized_usd)+' 美元').join('\n\n'):'暂无持仓。';$('holdingNote').textContent=(d.holdings_limited?'仅显示前 20 只持仓。':'')+'成本、参考现价及浮动盈亏来自模拟券商，不作为下单报价。';$('tradeList').textContent=d.recent_trades.length?d.recent_trades.map(t=>(t.side==='buy'?'买入 ':'卖出 ')+t.symbol+'  ·  已成交 '+t.quantity+' 股\n均价 '+money(t.average_price_usd)+' 美元  ·  '+(t.status==='filled'?'全部成交':'部分成交')+'\n'+(t.time_kind==='filled_at'?'成交时间 ':'更新时间 ')+date(t.reported_at)).join('\n\n'):'最近 50 笔委托中暂无成交记录。'}
 function paint(d){clearMetrics();$('state').textContent=d.system_status||'状态暂时不可用';if(d.accounting_ok){$('equity').textContent=money(d.equity_usd);$('cash').textContent=money(d.cash_usd)+' 美元';$('profit').textContent=(d.profit_usd>0?'+':'')+money(d.profit_usd);$('return').textContent=(d.return_pct>0?'+':'')+money(d.return_pct)+'%';for(const [id,n] of [['profit',d.profit_usd],['return',d.return_pct]])$(id).className=n>0?'positive':n<0?'negative':'';$('positions').textContent=d.positions_count+' 只';$('orders').textContent=d.open_orders_count+' 笔'}paintStocks(d);paintAnalysis(d.analysis);paintModel(d.model);const s=d.scan||{};$('pool').textContent=Number.isInteger(s.pool_size)?s.pool_size.toLocaleString('zh-CN')+' 只':'—';$('candidates').textContent=Number.isInteger(s.candidate_count)?s.candidate_count+' 只':'—';$('activity').textContent=s.status==='ok'?'正在分批扫描行情，记录筛选结果。':s.status==='market_closed'?'美股当前休市，继续观察账户和运行状态。':'行情待更新，暂不生成交易信号。';$('started').textContent=date(d.observing_started_at);$('quality').textContent=d.accounting_ok?'账户已核验。当前为虚拟资金，尚未产生本项目的美股成交。':'账户或记录暂未通过核验，盈亏待确认。';$('updated').textContent='最近记录：'+date(d.observed_at)+' · 每 10 秒刷新'}
-function paintPilot(d){if(d.phase!=='experimental_pilot')return;$('started').textContent=date(d.paper_started_at);$('activity').textContent=d.system_status||'试运行状态待更新';const findings=(d.reconciliation_findings||[]).join('、');$('quality').textContent=(d.accounting_ok?'纯模拟试运行。资金和持仓来自最近一次对账。':'试运行中的账户或订单待对账，暂不显示未经核验的盈亏。')+(findings?' 当前核验原因：'+findings+'。':'')+(Number.isInteger(d.entries_remaining_today)?' 今日模拟入场余额 '+d.entries_remaining_today+' / '+d.max_daily_entries+' 次。':'');$('orderList').textContent=(d.open_orders||[]).length?d.open_orders.map(o=>(o.side==='sell'?'卖出':'买入')+' '+o.symbol+' · '+(o.kind==='stop'?'止损':'限价')+'\n数量 '+o.quantity+' 股 · 已成交 '+o.filled_quantity+' 股\n'+(o.kind==='stop'?'触发价 '+money(o.stop_price_usd):'限价 '+money(o.limit_price_usd))+' 美元 · '+o.status+'\n更新时间 '+date(o.updated_at)).join('\n\n'):'当前没有未结订单。';$('updated').textContent='最近执行检查：'+date(d.observed_at)+(Number.isInteger(d.review_head_sequence)?' · 模型复核游标 '+d.review_cursor_sequence+' / '+d.review_head_sequence:'')+' · 网页每 10 秒刷新';}
+function paintPilot(d){if(d.phase!=='experimental_pilot')return;const shown=d.accounting_ok?d:d.last_verified_account;if(shown){$('equity').textContent=money(shown.equity_usd);$('cash').textContent=money(shown.cash_usd)+' 美元';$('profit').textContent=(shown.profit_usd>0?'+':'')+money(shown.profit_usd);$('return').textContent=(shown.return_pct>0?'+':'')+money(shown.return_pct)+'%';for(const [id,n] of [['profit',shown.profit_usd],['return',shown.return_pct]])$(id).className=n>0?'positive':n<0?'negative':'';$('positions').textContent=shown.positions_count+' 只';$('orders').textContent=shown.open_orders_count+' 笔';$('holdingList').textContent=(shown.holdings||[]).length?shown.holdings.map(h=>h.symbol+'  ·  '+h.quantity+' 股\n成本 '+money(h.average_cost_usd)+'  /  参考现价 '+money(h.reference_price_usd)+' 美元\n参考浮动盈亏 '+(h.unrealized_usd>0?'+':'')+money(h.unrealized_usd)+' 美元').join('\n\n'):'暂无持仓。'}$('started').textContent=date(d.paper_started_at);$('activity').textContent=d.system_status||'试运行状态待更新';const findings=(d.reconciliation_findings||[]).join('、');$('quality').textContent=(d.accounting_ok?'纯模拟试运行。资金和持仓来自最近一次对账。':shown?'当前核验未完成，显示最近一次已核验账户（'+date(shown.observed_at)+'）。':'试运行中的账户或订单待对账，暂不显示未经核验的盈亏。')+(findings?' 当前核验原因：'+findings+'。':'')+(Number.isInteger(d.entries_remaining_today)?' 今日模拟入场余额 '+d.entries_remaining_today+' / '+d.max_daily_entries+' 次。':'');$('orderList').textContent=(d.open_orders||[]).length?d.open_orders.map(o=>(o.side==='sell'?'卖出':'买入')+' '+o.symbol+' · '+(o.kind==='stop'?'止损':'限价')+'\n数量 '+o.quantity+' 股 · 已成交 '+o.filled_quantity+' 股\n'+(o.kind==='stop'?'触发价 '+money(o.stop_price_usd):'限价 '+money(o.limit_price_usd))+' 美元 · '+o.status+'\n更新时间 '+date(o.updated_at)).join('\n\n'):'当前没有未结订单。';$('updated').textContent='最近执行检查：'+date(d.observed_at)+(Number.isInteger(d.review_head_sequence)?' · 模型复核游标 '+d.review_cursor_sequence+' / '+d.review_head_sequence:'')+' · 网页每 10 秒刷新';}
 async function refresh(){try{const r=await fetch('/api/us/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error('unavailable');const d=await r.json();paint(d);paintPilot(d)}catch(e){clearMetrics();$('state').textContent='连接中断，状态待更新';$('quality').textContent='暂时无法取得新记录，已隐藏旧的资金数字。';$('pool').textContent='—';$('candidates').textContent='—';$('activity').textContent='等待连接恢复。'}}refresh();setInterval(refresh,10000);
 </script></body></html>"""
 
