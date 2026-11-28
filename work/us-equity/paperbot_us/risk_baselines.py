@@ -48,6 +48,10 @@ LEGACY_CODE_SHA256=frozenset({
     # Bounded interval after the pinned review bridge and before the durable
     # observer projection. Its state transitions are fully replayed below.
     '7ed5875902046426dbf20563d0783f8a4ced44e4474280ca7e11ce3f752aec6c',
+    # Live epoch while the source identity changed from the hot-patched
+    # observer file to the exact committed release. Every transition is
+    # recomputed before this fingerprint is accepted.
+    '6767e67dc38e4169e33b0aaf3f7a39b47a6f1c44763f158a34adb6f5bbdbe155',
 })
 
 
