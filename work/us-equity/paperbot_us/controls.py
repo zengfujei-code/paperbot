@@ -41,6 +41,12 @@ def _version():
     return digest.hexdigest()
 
 
+LEGACY_CODE_SHA256=frozenset({
+    # Exact operator-control epoch retained across the paper risk adjustment.
+    'aacb42fef1d8f36e7ce48fecc269c589e7a76c5565bd04772a8d80d2fa80f595',
+})
+
+
 def _valid(row, previous):
     if (set(row) != {'schema', 'code_sha256', 'revision', 'updated_at', 'pause_entries', 'halt_orders', 'reason'}
             or row['schema'] != 1 or type(row['revision']) is not int or not 1 <= row['revision'] <= 10000
@@ -138,7 +144,7 @@ class ControlJournal:
                 raise ValueError('control history integrity mismatch')
             row = decode_json(payload)
             _valid(row, previous)
-            if row['revision'] != number or row['code_sha256'] != version:
+            if row['revision'] != number or row['code_sha256'] not in {version}|LEGACY_CODE_SHA256:
                 raise ValueError('control source or revision mismatch')
             previous, digest = row, saved_digest
         if previous is None or utc_time(previous['updated_at']) > now:
