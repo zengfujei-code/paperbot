@@ -41,7 +41,11 @@ The pinned source manifest SHA256 is
 - Holdings, analysis symbols, and DeepSeek decisions now include a short
   Chinese company or ETF description. Known symbols use curated descriptions;
   unknown symbols are labelled `中文简介暂未收录` rather than guessed.
-- Windows and Ubuntu full suites each pass 776 tests.
+- Windows and Ubuntu full suites each pass 778 tests.
+- A read-only open-evidence timer runs at 22:35 and 23:05 on the first
+  session and near the close. It publishes
+  `/opt/ai-papertrade/paperbot/runtime/us/open-evidence.json` without account
+  identifiers, credentials, or order authority.
 - A pilot cycle consumes at most four verified reviews, continuing only through
   safe outcomes such as hold, stale input, cooldown, and duplicates. Any order
   attempt, veto, missing quote, or operator-control change stops the batch.

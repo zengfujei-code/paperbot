@@ -1,0 +1,26 @@
+[Unit]
+Description=Capture Paperbot first regular-session evidence
+After=paperbot-us-pilot.service
+
+[Service]
+Type=oneshot
+User=paperbot-us
+Group=paperbot-us
+WorkingDirectory=/opt/ai-papertrade/us-pilot/releases/pilot-runtime-batchreviews-20261128/deploy
+ExecStart=/usr/bin/python3 -B /opt/ai-papertrade/us-pilot/releases/pilot-runtime-batchreviews-20261128/deploy/capture_open_evidence.py --pilot /opt/ai-papertrade/paperbot/runtime/us/pilot.json --model /opt/ai-papertrade/paperbot/runtime/us/model.json --analysis /opt/ai-papertrade/paperbot/runtime/us/analysis.json --status /opt/ai-papertrade/paperbot/runtime/us/status.json --publish /opt/ai-papertrade/paperbot/runtime/us/open-evidence.json
+ReadWritePaths=/opt/ai-papertrade/paperbot/runtime/us
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=64M
+TasksMax=8
+TimeoutStartSec=20
