@@ -283,6 +283,23 @@ class RiskBaselineTests(unittest.TestCase):
             with self.assertRaises(self.m.BaselineError):
                 self.store.replay()
 
+    def test_reconciliation_budget_transition_epoch_replays(self):
+        self.observe()
+        self.marked('2026-10-23T15:00:00+00:00')
+        transition = '2ec6467ddce93bb99055f7c18c83dcba22c53ab802ae4030af49102d0ce14180'
+        original_append = self.store.archive.append
+        def append_transition(row):
+            row['code_sha256'] = transition
+            return original_append(row)
+        self.marked('2026-10-23T15:01:00+00:00')
+        self.store.archive.append = append_transition
+        try:
+            value = self.observe()
+        finally:
+            self.store.archive.append = original_append
+        self.assertEqual(self.store.replay(), value)
+        self.assertIn(transition, self.m.LEGACY_CODE_SHA256)
+
     def test_corrupt_or_missing_history_is_not_a_new_normal_baseline(self):
         self.observe()
         with closing(sqlite3.connect(self.path)) as db:

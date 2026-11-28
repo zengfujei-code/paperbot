@@ -52,6 +52,9 @@ LEGACY_CODE_SHA256=frozenset({
     # observer file to the exact committed release. Every transition is
     # recomputed before this fingerprint is accepted.
     '6767e67dc38e4169e33b0aaf3f7a39b47a6f1c44763f158a34adb6f5bbdbe155',
+    # Epoch written while the reconciliation timeout was aligned with the
+    # observed provider round-trip budget. Replay remains exact.
+    '2ec6467ddce93bb99055f7c18c83dcba22c53ab802ae4030af49102d0ce14180',
 })
 
 
