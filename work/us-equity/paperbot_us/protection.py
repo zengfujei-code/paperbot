@@ -200,6 +200,12 @@ def assess_protection(group, *, calendar, now):
                 return state('awaiting_entry', pause=False, actions=())
             return state('entry_state_unresolved')
         if calendar.at(now) is None:
+            # A live GTC stop remains effective while the regular session is
+            # closed. It is evidence of protection, not an accounting fault.
+            # The pilot still rejects new entries because the calendar is
+            # closed; only missing or unusable protection must veto accounting.
+            if stop.status in ACTIVE_STOP:
+                return state('protected_out_of_session', active=True, pause=False, actions=())
             return state('out_of_session_exposure')
         if parent.filled_quantity < group.plan.quantity:
             if stop.status in ACTIVE_STOP or stop.status == 'pending_cancel':

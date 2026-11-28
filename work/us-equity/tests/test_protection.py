@@ -84,14 +84,25 @@ class ProtectionTests(unittest.TestCase):
         self.parent['client_order_id']='foreign-parent'
         with self.assertRaises(self.m.ProtectionError): self.assess()
 
-    def test_old_evidence_and_closed_session_do_not_claim_effective_protection(self):
+    def test_closed_session_with_live_stop_keeps_accounting_and_protection_ready(self):
         self.full_parent();self.child['status']='new'
         group=self.m.parse_oto_group(self.parent,plan=self.plan,received_at=self.now)
         with self.assertRaises(self.m.ProtectionError):
             self.m.assess_protection(group,calendar=self.calendar,now=self.now+timedelta(seconds=31))
         self.now=self.now.replace(hour=21)
-        state=self.assess();self.assertTrue(state.pause_entries);self.assertEqual(state.status,'out_of_session_exposure')
-        self.assertFalse(state.native_stop_active)
+        state=self.assess();self.assertFalse(state.pause_entries)
+        self.assertEqual(state.status,'protected_out_of_session')
+        self.assertTrue(state.native_stop_active)
+        self.assertEqual(state.required_actions,())
+
+    def test_closed_session_with_unusable_stop_still_vetoes(self):
+        self.full_parent()
+        for status in ('rejected','canceled','expired','pending_cancel'):
+            self.child['status']=status
+            self.now=self.now.replace(hour=21)
+            state=self.assess()
+            self.assertTrue(state.pause_entries)
+            self.assertFalse(state.native_stop_active)
 
     def test_old_child_and_unproven_activation_timeline_do_not_claim_protection(self):
         self.full_parent();self.child['status']='new'

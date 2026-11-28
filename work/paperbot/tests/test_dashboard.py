@@ -4,6 +4,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -184,6 +185,49 @@ class DashboardTests(unittest.TestCase):
             handler.do_GET()
         self.assertEqual(sent[0][0],503)
         self.assertNotIn('Infinity',sent[0][2].decode())
+
+    def test_personal_mode_accepts_service_command_and_rejects_public_bind(self):
+        dashboard = Path(__file__).resolve().parents[1] / 'dashboard.py'
+        command = [sys.executable, str(dashboard), '--personal', '--host', '127.0.0.1', '--port', '0']
+        with patch('dashboard.ThreadingHTTPServer') as server:
+            with patch('sys.argv', command[1:]):
+                from dashboard import main
+                main()
+        server.assert_called_once()
+        self.assertEqual(server.call_args.args[0], ('127.0.0.1', 0))
+
+        result = subprocess.run(
+            command[:2] + ['--personal', '--host', '0.0.0.0', '--port', '0'],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('--personal requires --host 127.0.0.1', result.stderr)
+
+    def test_personal_mode_rejects_nonlocal_host_and_client(self):
+        from dashboard import PersonalHandler
+        cases = (
+            ('127.0.0.1', '127.0.0.1', ['dashboard.example']),
+            ('0.0.0.0', '127.0.0.1', ['127.0.0.1:17808']),
+            ('127.0.0.1', '192.0.2.10', ['localhost:17808']),
+            ('127.0.0.1', '127.0.0.1', ['localhost', '127.0.0.1']),
+        )
+        for bind, client, hosts in cases:
+            with self.subTest(bind=bind, client=client, hosts=hosts):
+                handler = object.__new__(PersonalHandler)
+                handler.path = '/us'
+                handler.server = type('Server', (), {'server_address': (bind, 17808)})()
+                handler.client_address = (client, 50000)
+                handler.headers = type(
+                    'Headers',
+                    (),
+                    {'get_all': lambda self, name, default: hosts if name == 'Host' else default},
+                )()
+                sent = []
+                handler._send = lambda *args: sent.append(args)
+                handler.do_GET()
+                self.assertEqual(sent, [(403, 'text/plain; charset=utf-8', b'local personal view required\n')])
 
     def test_closed_and_open_profit_are_included(self):
         connection = sqlite3.connect(self.db)

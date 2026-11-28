@@ -33,6 +33,39 @@ class PilotDashboardTests(unittest.TestCase):
         self.heartbeat.write_text(json.dumps(dict(mode='paper',generated_at=self.now-76)))
         self.assertFalse(self.read()['execution_enabled'])
 
+    def test_stale_but_arithmetically_valid_pilot_is_labelled_as_last_verified(self):
+        # A stopped worker must not expose stale money as current. Its last
+        # complete, internally consistent snapshot remains useful if it is
+        # explicitly labelled and the old observer is not substituted for it.
+        self.value.update(generated_at=self.now-900,account_observed_at=self.now-901,
+            reconciliation_status='reconciled',reconciliation_findings=[],
+            last_verified_account=dict(account_observed_at=self.now-901,
+                cash_usd=9600,equity_usd=10004,profit_usd=4,return_pct=.04,
+                positions_count=1,open_orders_count=1,holdings=[dict(symbol='AAPL',
+                    quantity=2,average_cost_usd=200,reference_price_usd=202,
+                    unrealized_usd=4)],recent_trades=[],open_orders=[]))
+        self.heartbeat.write_text(json.dumps(dict(mode='paper',generated_at=self.now-800)))
+        r=self.read()
+        self.assertFalse(r['accounting_ok'])
+        self.assertIsNone(r['equity_usd'])
+        self.assertEqual(r['system_status'],'模拟试运行｜最近对账已过期')
+        self.assertEqual(r['last_verified_account']['equity_usd'],10004)
+        self.assertEqual(r['last_verified_account']['holdings'][0]['symbol'],'AAPL')
+        self.assertTrue(r['last_verified_account']['stale'])
+
+    def test_invalid_stale_pilot_does_not_become_last_verified(self):
+        self.value.update(generated_at=self.now-900,account_observed_at=self.now-901,
+            profit_usd=5,reconciliation_status='reconciled',reconciliation_findings=[],
+            last_verified_account=dict(account_observed_at=self.now-901,
+                cash_usd=9600,equity_usd=10005,profit_usd=5,return_pct=.05,
+                positions_count=1,open_orders_count=1,holdings=[dict(symbol='AAPL',
+                    quantity=2,average_cost_usd=200,reference_price_usd=202,
+                    unrealized_usd=4)],recent_trades=[],open_orders=[]))
+        self.heartbeat.write_text(json.dumps(dict(mode='paper',generated_at=self.now-800)))
+        r=self.read()
+        self.assertFalse(r['accounting_ok'])
+        self.assertIsNone(r['last_verified_account'])
+
     def test_invalid_pilot_file_does_not_fall_back_to_pristine_observer(self):
         from dashboard import read_us_snapshot
         self.path.write_text('{}')

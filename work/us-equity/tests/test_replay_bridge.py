@@ -1,5 +1,6 @@
 from contextlib import closing
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import hashlib
 from copy import deepcopy
 import importlib
@@ -193,6 +194,73 @@ class ReplayBridgeTests(unittest.TestCase):
         self.assertEqual(proof['kind'],'quant')
         self.assertEqual(proof['summary'],self.bridge.quant(
             self.root/'decisions.sqlite',proof['quant']['record']['identity']).read()['summary'])
+
+    def test_pinned_model_review_does_not_replay_legacy_quant_with_current_source(self):
+        # The pinned release accepts an historical code hash that the current
+        # package does not. The model worker must trust the already-verified
+        # pinned source instead of invoking the current shadow replay again.
+        legacy_code='e'*64
+        distinct_code='aa6dc6f2892f5d42719bb5933efeeb96d163d92f4eaf77a9721ec4cb597f2117'
+        live=Path(self.m.__file__).parent
+        current_model_runner=importlib.import_module('paperbot_us.model_runner')
+        release=self.root/'legacy-worker-release'
+        package=release/'paperbot_us'
+        package.mkdir(parents=True)
+        files={}
+        for name in CORE:
+            raw=(live/(name+'.py')).read_bytes()
+            if name=='shadow':
+                old=b'23dedf526a8231b047e63dbadd250c074ab2bbc6032b4288839ff281831f2f66'
+                self.assertIn(old,raw)
+                raw=raw.replace(old,legacy_code.encode(),1)
+            elif name=='model_runner':
+                raw=raw.replace(
+                    b"    'fd6dc6f2892f5d42719bb5933efeeb96d163d92f4eaf77a9721ec4cb597f2117',\n",
+                    b"    'aa6dc6f2892f5d42719bb5933efeeb96d163d92f4eaf77a9721ec4cb597f2117',\n",1)
+            (package/(name+'.py')).write_bytes(raw)
+            files['paperbot_us/'+name+'.py']=hashlib.sha256(raw).hexdigest()
+        pinned=self.m.PinnedRelease(release,files=files,package_sha256='b'*64)
+        bridge=self.m.ReplayBridge(pinned,timezone_root=os.environ.get('PYTHONTZPATH') or None)
+
+        with closing(sqlite3.connect(self.root/'decisions.sqlite')) as db:
+            source=next(json.loads(raw) for raw, in db.execute(
+                'SELECT payload FROM observations ORDER BY seq')
+                if json.loads(raw).get('reason')=='rules_evaluated')
+        source.pop('audit_sha256',None)
+        source['identity']=hashlib.sha256(b'legacy-worker-source').hexdigest()
+        source['generated_at']=self.f.now.timestamp()
+        source['bar_ends_at']=self.f.now.timestamp()
+        for bar in source['input_bars']:
+            bar['starts']=datetime.fromtimestamp(source['bar_ends_at'],timezone.utc).isoformat()
+            bar['received_at']=datetime.fromtimestamp(source['bar_ends_at'],timezone.utc).isoformat()
+        source['code_sha256']=distinct_code
+        quant=self.root/'legacy-worker-quant.sqlite'
+        from paperbot_us.monitor import ObservationArchive
+        saved_source=ObservationArchive(quant).append(source)
+        model=self.root/'legacy-worker-model.sqlite'
+        now=self.f.now+timedelta(seconds=2)
+        attempt_identity=current_model_runner._id('model-bar-v1',source['symbol'],source['bar_ends_at'])
+        body=current_model_runner.request_for(source,historical=False)
+        receipt=dict(action='buy',reason='量价条件满足。',model='deepseek-flash',fingerprint='fp_test',
+            prompt_tokens=330,completion_tokens=61,total_tokens=391)
+        journal=ObservationArchive(model)
+        journal.append(dict(kind='model_attempt',identity=attempt_identity,generated_at=now.timestamp(),
+            code_sha256=distinct_code,prompt_version=current_model_runner.PROMPT_VERSION,
+            source_identity=source['identity'],source_sha256=saved_source['audit_sha256'],
+            historical=False,request=body))
+        review_identity=current_model_runner._id('model-result-v1',attempt_identity)
+        journal.append(dict(kind='model_review',identity=review_identity,attempt_identity=attempt_identity,
+            generated_at=now.timestamp(),code_sha256=distinct_code,
+            prompt_version=current_model_runner.PROMPT_VERSION,source_identity=source['identity'],
+            source_sha256=saved_source['audit_sha256'],historical=False,request=body,receipt=receipt,
+            request_started_at=now.timestamp(),input_current_at_review=True))
+        result=bridge.latest_review(model,source_archive=quant)
+        self.assertEqual(result.read()['kind'],'model')
+        with closing(sqlite3.connect(model)) as db:
+            review=next(json.loads(raw) for raw, in db.execute(
+                'SELECT payload FROM observations ORDER BY seq')
+                if json.loads(raw).get('kind')=='model_review')
+        self.assertEqual(review['source_identity'],source['identity'])
 
 
 if __name__=='__main__': unittest.main()

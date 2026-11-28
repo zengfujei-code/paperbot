@@ -266,7 +266,7 @@ def read_us_analysis(path: Path = US_ANALYSIS_PATH, *, now: float | None = None)
 def read_us_model(path: Path = US_MODEL_PATH, *, now: float | None = None):
     now=time.time() if now is None else now
     fallback=dict(status='unavailable',generated_at=None,decisions=[],execution_enabled=False,
-                  attempts_today=None,daily_limit=60)
+                  attempts_today=None,daily_limit=500)
     try:
         if path.is_symlink(): return fallback
         with path.open('rb') as handle: raw=handle.read(16385)
@@ -284,8 +284,8 @@ def read_us_model(path: Path = US_MODEL_PATH, *, now: float | None = None):
                   'budget_exhausted','model_unavailable')
         if (value.get('schema')!=1 or value.get('mode')!='paper' or value.get('phase')!='model_assistance'
                 or value.get('execution_enabled') is not False or at is None or not 0<=now-at<=75
-                or value.get('status') not in statuses or type(count) is not int or not 0<=count<=60
-                or value.get('daily_limit')!=60 or value.get('hourly_limit')!=20 or value.get('min_interval_seconds')!=60
+                or value.get('status') not in statuses or type(count) is not int or not 0<=count<=500
+                or value.get('daily_limit')!=500 or value.get('hourly_limit')!=60 or value.get('min_interval_seconds')!=60
                 or not isinstance(rows,list) or len(rows)>3): return fallback
         digest=value.get('audit_sha256')
         if rows and (not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest)): return fallback
@@ -310,7 +310,7 @@ def read_us_model(path: Path = US_MODEL_PATH, *, now: float | None = None):
                 final_action='hold',vetoes=list(vetoes)))
         if len({r['symbol'] for r in clean})!=len(clean): return fallback
         return dict(status=value['status'],generated_at=at,decisions=clean,execution_enabled=False,
-                    attempts_today=count,daily_limit=60)
+                    attempts_today=count,daily_limit=500)
     except (OSError,ValueError,TypeError,KeyError,AttributeError,OverflowError): return fallback
 
 
@@ -377,11 +377,13 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
     try:
         value=read(path);pulse=read(path.with_name('heartbeat.json'))
         generated=_number(value.get('generated_at'));beat=_number(pulse.get('generated_at'))
+        stale=False
         if (value.get('schema')!=1 or value.get('mode')!='paper' or value.get('phase')!='experimental_pilot'
                 or value.get('capital_usd')!=10000 or value.get('formal_strategy_accepted') is not False
                 or value.get('live_authorized') is not False or pulse.get('mode')!='paper'
-                or generated is None or not 0<=now-generated<=1000
-                or beat is None or not 0<=now-beat<=75):return result
+                or generated is None or not 0<=now-generated<=86400
+                or beat is None or not 0<=now-beat<=86400):return result
+        if now-generated>1000 or now-beat>75: stale=True
         status=value.get('status');statuses=dict(market_closed='模拟试运行｜休市待开盘',
             observing_signal='模拟试运行｜分析观望',entry_submitted='模拟入场委托已提交',
             entry_not_sent='模拟委托未发送',risk_veto='风控否决｜继续观望',waiting_for_model='等待新的模型复核',
@@ -399,9 +401,11 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
             review_queue_unavailable='模型复核队列待核验',
             review_replay_unavailable='模型原始证据待核验')
         if status not in statuses:return result
-        result.update(system_status=statuses[status],observed_at=generated,
+        result.update(system_status='模拟试运行｜最近对账已过期' if stale else statuses[status],
+            observed_at=generated,
             execution_enabled=value.get('execution_enabled') is True and status not in (
-                'authorization_unavailable','continuity_unavailable','strategy_changed','cycle_unavailable'),
+                'authorization_unavailable','continuity_unavailable','strategy_changed','cycle_unavailable')
+                and not stale,
             pilot_status=status)
         def codes(name):
             raw=value.get(name,[])
@@ -423,7 +427,8 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
         position_count=value.get('positions_count')
         details=_us_details({**value,'details_ok':True,
             'holdings_limited':type(position_count) is int and position_count>20,
-            'history_window_limited':False},generated,generated,'a'*64,generated)
+            'history_window_limited':False},generated,generated,'a'*64,
+            generated+75 if stale else generated)
         fields=('equity_usd','cash_usd','profit_usd','return_pct')
         numbers={n:_number(value.get(n)) for n in fields}
         good=(value.get('accounting_ok') is True and details.get('details_ok') is True
@@ -431,7 +436,7 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
             and abs(numbers['equity_usd']-10000-numbers['profit_usd'])<.011
             and abs(numbers['profit_usd']/100-numbers['return_pct'])<.000001
             and abs(numbers['cash_usd']+sum(h['quantity']*h['reference_price_usd'] for h in details['holdings'])-numbers['equity_usd'])<.011)
-        if good:result.update(numbers,accounting_ok=True,**details)
+        if good and not stale:result.update(numbers,accounting_ok=True,**details)
         for name,limit,minimum in (('review_cursor_sequence',100000,0),
                                    ('review_head_sequence',100000,0),
                                    ('max_daily_entries',20,1),
@@ -650,12 +655,39 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+class PersonalHandler(Handler):
+    """Restrict the operator view to an IPv4 loopback tunnel."""
+
+    def do_GET(self) -> None:
+        hosts = self.headers.get_all("Host", [])
+        if (self.server.server_address[0] != "127.0.0.1"
+                or self.client_address[0] != "127.0.0.1"
+                or len(hosts) != 1
+                or not re.fullmatch(r"(localhost|127\.0\.0\.1)(:[0-9]{1,5})?", hosts[0], re.I)):
+            self._send(403, "text/plain; charset=utf-8", b"local personal view required\n")
+            return
+        if self.path == "/":
+            self.path = "/us"
+        if self.path in ("/us", "/us/", "/api/us/status", "/health"):
+            super().do_GET()
+        else:
+            self._send(404, "text/plain; charset=utf-8", b"not found\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument(
+        "--personal",
+        action="store_true",
+        help="serve personal details on IPv4 loopback only",
+    )
     args = parser.parse_args()
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    if args.personal and args.host != "127.0.0.1":
+        parser.error("--personal requires --host 127.0.0.1")
+    handler = PersonalHandler if args.personal else Handler
+    server = ThreadingHTTPServer((args.host, args.port), handler)
     server.serve_forever()
 
 

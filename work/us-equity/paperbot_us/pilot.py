@@ -253,7 +253,7 @@ class PilotCoordinator:
                     raise PilotError('review_cursor_unavailable') from None
             # Existing callers may pass an already pinned cursor. It is immutable
             # for the current coordinator and cannot silently initialize history.
-            if (type(self.review_cursor) is not ReviewCursor
+            if (type(self.review_cursor) not in (ReviewCursor,ReviewCursorState)
                     or self.review_cursor.observed_head.sequence>head.sequence
                     or (self.review_cursor.observed_head.sequence==head.sequence
                         and self.review_cursor.observed_head.digest!=head.digest)):

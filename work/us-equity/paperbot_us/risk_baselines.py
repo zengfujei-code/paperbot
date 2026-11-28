@@ -55,6 +55,12 @@ LEGACY_CODE_SHA256=frozenset({
     # Epoch written while the reconciliation timeout was aligned with the
     # observed provider round-trip budget. Replay remains exact.
     '2ec6467ddce93bb99055f7c18c83dcba22c53ab802ae4030af49102d0ce14180',
+    # Exact live epoch immediately before the final-activity recheck was
+    # added. Every historical transition is still replayed before acceptance.
+    '8229747b3ac354c791e92eb3e8c1a57703f1ba282d3a57215d2767da0f1529f5',
+    # Exact deployed epoch after the final-activity recheck and before the
+    # off-session protected-stop correction. Replay verifies every transition.
+    'b5405cce1828023b03b30d1de31b9dc9fa409285872961c88306cd8b23eeccc1',
 })
 
 

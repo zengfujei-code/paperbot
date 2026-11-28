@@ -238,7 +238,11 @@ def main():
                 require_prefix(source_db,heads.get('quant'))
                 quant=select(source_db,row['source_identity'],'decision',QUANT);quant['head']=source_head
                 source={**quant['record'],'audit_sha256':quant['digest']}
-                summary=model_runner.replay_review({**row,'audit_sha256':model['digest']},source)
+                # The source has already been recomputed by the hash-pinned
+                # original shadow release. Avoid asking the current in-memory
+                # package to replay it again under a different code version.
+                summary=model_runner.replay_review(
+                    {**row,'audit_sha256':model['digest']},source,pinned=True)
             output.update(quant=quant,model=model,attempt=attempt,summary=summary)
     if release.verify()!=value['release_sha256']: raise ValueError('release changed')
     if protocol.bridge_version()!=value['bridge_sha256']: raise ValueError('bridge changed')

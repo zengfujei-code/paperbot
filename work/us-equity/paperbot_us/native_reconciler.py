@@ -252,6 +252,22 @@ class NativePaperReconciler:
                 for position in available:
                     if position.available_quantity!=position.quantity-reserved.get(position.symbol,0): findings.add('available_share_mismatch')
                 snapshot=AccountSnapshot(account.received_at,account.cash_usd,account.equity_usd,account.blocked,marks,account.account_sha256)
+                # Recovery and account reads can consume most of the freshness
+                # budget. Re-read the complete anchored activity window only
+                # after those reads so the accounting evidence is current when
+                # book.refresh evaluates it. This does not relax the age gate.
+                check();window=self.broker.activities(after=anchor.as_of,until=utc_time(self._clock()))
+                receipts.extend((window.received_at,utc_time(self._clock())))
+                activity_quantities={}
+                for activity in window.activities:
+                    if activity.kind=='FILL':
+                        activity_quantities[activity.broker_order_id]=activity_quantities.get(activity.broker_order_id,0)+activity.quantity
+                for record in records:
+                    if (record.get('native_cleanup') is not None and record['broker_order_id'] is not None
+                            and record['intent_id'] not in active_ids
+                            and activity_quantities.get(record['broker_order_id'],0)!=record['filled_quantity']):
+                        findings.add('activity_changed_after_recovery')
+                at=utc_time(self._clock());check()
                 receipt=self.book.refresh(window=window,orders=accounting_evidence(records),account=snapshot,now=at)
                 findings.update(receipt.result.violations);digest=_digest(records)
                 if _digest(self.ledger.all_orders())!=digest: findings.add('order_snapshot_changed')

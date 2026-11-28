@@ -60,10 +60,10 @@ class NativeReconcilerTests(unittest.TestCase):
         self.assertFalse(cycle.public_summary()['execution_enabled'])
         self.assertTrue(all(method=='GET' for method,_ in self.calls))
 
-    def test_slow_but_fresh_group_reads_complete_within_the_operational_deadline(self):
+    def test_slow_group_reads_use_a_fresh_final_activity_snapshot(self):
         elapsed=[0.0]
         increments={
-            '/v2/account/activities':2,
+            '/v2/account/activities':4,
             '/v2/orders':6,
             '/v2/orders:by_client_order_id':6,
             '/v2/orders/'+self.f.parent_id:6,
@@ -83,6 +83,35 @@ class NativeReconcilerTests(unittest.TestCase):
             calendar=self.f.f.calendar,clock=lambda:self.now,monotonic=lambda:elapsed[0])
         cycle=reconciler.refresh()
         self.assertTrue(cycle.ready_for_risk,cycle.findings)
+        self.assertEqual(self.calls.count(('GET','/v2/account/activities')),2)
+
+    def test_post_commit_delay_still_vetoes_a_fresh_final_activity_snapshot(self):
+        elapsed=[0.0]
+        increments={
+            '/v2/account/activities':4,
+            '/v2/orders':6,
+            '/v2/orders:by_client_order_id':6,
+            '/v2/orders/'+self.f.parent_id:6,
+            '/v2/positions':2,
+            '/v2/account':2,
+        }
+        original=self.transport
+        def delayed(method,url,headers,body):
+            seconds=increments.get(urlsplit(url).path,0)
+            elapsed[0]+=seconds;self.now+=timedelta(seconds=seconds)
+            return original(method,url,headers,body)
+        self.broker._transport=delayed
+        reconciler=self.m.NativePaperReconciler(
+            broker=self.broker,ledger=self.f.ledger,book=self.book,
+            journal=self.f.f.path.with_name('fresh-second-window.sqlite'),
+            calendar=self.f.f.calendar,clock=lambda:self.now,monotonic=lambda:elapsed[0])
+        original_append=reconciler.journal.append
+        def delayed_append(report):
+            saved=original_append(report);self.now+=timedelta(seconds=31);elapsed[0]+=31;return saved
+        with patch.object(reconciler.journal,'append',side_effect=delayed_append):
+            cycle=reconciler.refresh()
+        self.assertFalse(cycle.ready_for_risk)
+        self.assertIn('stale_reconciliation',cycle.findings)
 
     def test_missing_or_held_stop_never_passes_protection_even_when_money_reconciles(self):
         for status in ('held','pending_cancel','canceled','rejected'):
@@ -187,8 +216,9 @@ class NativeReconcilerTests(unittest.TestCase):
             return reply
         self.broker._transport=transport
         cycle=self.reconciler.refresh()
-        self.assertFalse(cycle.ready_for_risk)
-        self.assertIn('native_protection_out_of_session_exposure',cycle.findings)
+        self.assertTrue(cycle.ready_for_risk,cycle.findings)
+        self.assertEqual(cycle.findings,())
+        self.assertEqual(cycle.native_states[0]['status'],'protected_out_of_session')
 
     def test_journal_commit_crossing_session_close_cannot_return_old_protected_state(self):
         self.now=self.now.replace(hour=19,minute=59,second=59)
@@ -196,8 +226,8 @@ class NativeReconcilerTests(unittest.TestCase):
         def append(report):
             result=original(report);self.now+=timedelta(seconds=2);return result
         with patch.object(self.reconciler.journal,'append',side_effect=append): cycle=self.reconciler.refresh()
-        self.assertFalse(cycle.ready_for_risk)
-        self.assertIn('native_protection_out_of_session_exposure',cycle.findings)
+        self.assertTrue(cycle.ready_for_risk,cycle.findings)
+        self.assertEqual(cycle.native_states[0]['status'],'protected_out_of_session')
 
     def test_pending_entry_expiring_during_reads_requests_cancellation_and_vetoes(self):
         self.f.parent.update(status='new',filled_qty='0',filled_avg_price=None,filled_at=None)
