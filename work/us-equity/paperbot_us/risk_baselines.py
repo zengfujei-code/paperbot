@@ -61,6 +61,9 @@ LEGACY_CODE_SHA256=frozenset({
     # Exact deployed epoch after the final-activity recheck and before the
     # off-session protected-stop correction. Replay verifies every transition.
     'b5405cce1828023b03b30d1de31b9dc9fa409285872961c88306cd8b23eeccc1',
+    # Exact committed release that first deployed the incremental ledger
+    # verifier. Its history is replayed fully before new observations append.
+    'd3fcaf5977407aa584e9571d9d1ddbdb4fa74e204a0de626685edddf9391fad7',
 })
 
 

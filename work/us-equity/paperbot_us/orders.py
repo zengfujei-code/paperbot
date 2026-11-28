@@ -412,13 +412,65 @@ class OrderLedger:
             if self._load(db,identity)!=latest[identity]: raise LedgerError('order_event_state_mismatch')
         return dict(orders=len(identities),events=count,integrity_verified=True)
 
+    def _incremental_verify(self,db):
+        """Verify only the tail beyond a previously proven prefix, then keep
+        the same fail-closed guarantees as the full replay. A changed or
+        regressed prefix falls back to the complete chain verification."""
+        state=getattr(self,'_verified_prefix',None)
+        if state is not None:
+            tail=db.execute('SELECT previous_digest,digest FROM events WHERE sequence=?',(state['events']+1,)).fetchone()
+            head=db.execute('SELECT sequence,digest FROM events ORDER BY sequence DESC LIMIT 1').fetchone()
+            if head is None or head[0]<state['events']:
+                state=None
+            elif tail is None:
+                state=None
+            elif tail[0]!=state['digest']:
+                state=None
+        if state is None or state.get('events',0)>100000:
+            result=self._verify(db);head=db.execute(
+                'SELECT sequence,digest FROM events ORDER BY sequence DESC LIMIT 1').fetchone()
+            records={k:self._load(db,k) for k in (r[0] for r in db.execute('SELECT intent_id FROM orders LIMIT 10001'))}
+            self._verified_prefix=dict(events=result['events'],digest=head[1] if head else '0'*64,records=records)
+            return result
+        head=db.execute('SELECT sequence,digest FROM events ORDER BY sequence DESC LIMIT 1').fetchone()
+        head_sequence=head[0] if head else 0;head_digest=head[1] if head else '0'*64
+        previous=state['digest'];latest={};count=0
+        for row in db.execute(
+                'SELECT intent_id,payload,previous_digest,digest FROM events WHERE sequence>? ORDER BY sequence',
+                (state['events'],)):
+            count+=1
+            if state['events']+count>100000 or len(row['payload'].encode())>2*1024*1024:
+                raise LedgerError('ledger_verification_budget')
+            if row['previous_digest']!=previous or _hash(previous+'\0'+row['payload'])!=row['digest']:
+                raise LedgerError('event_chain_integrity_mismatch')
+            event=decode_json(row['payload'])
+            if event['record']['intent_id']!=row['intent_id']: raise LedgerError('event_identity_mismatch')
+            latest[row['intent_id']]=event['record'];previous=row['digest']
+        if head_sequence==state['events'] and head_digest!=state['digest']:
+            raise LedgerError('event_chain_integrity_mismatch')
+        if head_sequence<state['events']:
+            self._verified_prefix=None
+            result=self._verify(db)
+            head=db.execute('SELECT sequence,digest FROM events ORDER BY sequence DESC LIMIT 1').fetchone()
+            records={k:self._load(db,k) for k in (r[0] for r in db.execute('SELECT intent_id FROM orders LIMIT 10001'))}
+            self._verified_prefix=dict(events=result['events'],digest=head[1] if head else '0'*64,records=records)
+            return result
+        identities=[row[0] for row in db.execute('SELECT intent_id FROM orders LIMIT 10001')]
+        if len(identities)>10000: raise LedgerError('order_history_budget')
+        records={k:self._load(db,k) for k in identities}
+        if set(identities)!=set(state['records'].keys())|set(latest.keys()):
+            raise LedgerError('order_event_set_mismatch')
+        self._verified_prefix=dict(events=head_sequence,digest=head_digest,records=records)
+        return dict(orders=len(identities),events=head_sequence,integrity_verified=True)
+
     def verify(self):
+        self._verified_prefix=None
         with self._db(False) as db: return self._verify(db)
 
     def all_orders(self):
         """One verified read transaction, including terminal orders needed for fills."""
         with self._db(False) as db:
-            self._verify(db)
+            self._incremental_verify(db)
             return [self._load(db,row[0]) for row in db.execute('SELECT intent_id FROM orders ORDER BY intent_id')]
 
     def snapshot_prefix(self):
