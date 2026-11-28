@@ -107,18 +107,44 @@ class ReplaySources:
     bridge: ReplayBridge=field(repr=False)
     quant_archive: object=field(repr=False)
     model_archive: object|None=field(default=None,repr=False)
+    historical: tuple=field(default=(),repr=False)
 
     def __post_init__(self):
         if type(self.bridge) is not ReplayBridge:raise DecisionError('exact_original_replay_bridge_required')
+        if type(self.historical) is not tuple or len(self.historical)>16:
+            raise DecisionError('bounded_historical_replays_required')
+        seen=set()
+        for item in self.historical:
+            if type(item) is not tuple or len(item)!=2:
+                raise DecisionError('historical_release_contract')
+            release,bridge=item
+            try:
+                _identity(release)
+            except Exception:
+                raise DecisionError('historical_release_contract') from None
+            if release in seen or type(bridge) is not ReplayBridge:
+                raise DecisionError('historical_release_contract')
+            seen.add(release)
+
+    def review(self,*args,**kwargs):
+        for bridge in (self.bridge,*(value for _,value in self.historical)):
+            try:return bridge.review(*args,**kwargs)
+            except Exception:pass
+        raise DecisionError('original_model_replay_unavailable')
 
     def verify(self,recorded):
         _proof(recorded)
+        bridge=self.bridge
+        for release,historical in self.historical:
+            if release==recorded['release_sha256']:
+                bridge=historical
+                break
         if recorded['kind']=='model':
             if self.model_archive is None:raise DecisionError('model_archive_required')
-            actual=self.bridge.review(self.model_archive,recorded['model']['record']['identity'],
+            actual=bridge.review(self.model_archive,recorded['model']['record']['identity'],
                 source_archive=self.quant_archive,expected_quant_head=recorded['quant']['head'],
                 expected_model_head=recorded['model']['head']).read()
-        else:actual=self.bridge.quant(self.quant_archive,recorded['quant']['record']['identity'],
+        else:actual=bridge.quant(self.quant_archive,recorded['quant']['record']['identity'],
             expected_head=recorded['quant']['head']).read()
         _proof(actual)
         for key in ('kind','release_sha256','timezone_sha256','bridge_sha256','summary'):

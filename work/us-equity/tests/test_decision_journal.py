@@ -112,6 +112,21 @@ class DecisionJournalTests(unittest.TestCase):
         self.assertEqual(self.store.verify(),
                          dict(events=1,decisions=1,integrity_verified=True))
 
+    def test_historical_decision_uses_the_release_recorded_in_its_source_proof(self):
+        receipt=self.append()
+        recorded=receipt.read()['inputs']['source']
+        current=self.f.bridge
+        pinned=type(self.f.pinned)(self.f.release,files=self.f.pinned.manifest()['files'],
+            package_sha256='b'*64)
+        historical=self.f.m.ReplayBridge(pinned,timezone_root=current.timezone_root)
+        sources=self.m.ReplaySources(current,self.root/'decisions.sqlite',self.root/'model.sqlite',
+            historical=((recorded['release_sha256'],historical),))
+        with patch.object(historical,'review',return_value=self.source) as selected, \
+                patch.object(current,'review',wraps=current.review) as default:
+            self.assertEqual(self.store.replay(receipt.sequence,sources=sources),receipt)
+        selected.assert_called_once()
+        default.assert_not_called()
+
     def test_clock_rollback_is_a_durable_veto_with_separate_observed_and_audit_time(self):
         first=self.append();self.now-=timedelta(seconds=1)
         second=self.append(self.frame(now=self.now))

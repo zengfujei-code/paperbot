@@ -44,14 +44,25 @@ def build(value):
     state=Path(value['state']);now=datetime.now(timezone.utc)
     data=AlpacaDataClient.from_environment();day=now.astimezone(ZoneInfo('America/New_York')).date()
     calendar=data.calendar((day-timedelta(days=14)).isoformat(),(day+timedelta(days=7)).isoformat())
-    def release(kind):
-        v=value[kind];raw=regular_bytes(Path(v['manifest']),32768)
+    def pinned_release(v):
+        if type(v) is not dict or set(v)!={'source','manifest','manifest_sha256'}:
+            raise ValueError('pinned release fields')
+        raw=regular_bytes(Path(v['manifest']),32768)
         if hashlib.sha256(raw).hexdigest()!=v['manifest_sha256']:raise ValueError('original manifest changed')
         manifest=strict_json(raw)
         return PinnedRelease(v['source'],files=manifest['files'],package_sha256=manifest['package_sha256'])
+    def release(kind):return pinned_release(value[kind])
     old=Path(value['original_book_state'])
     replay=BookReplay(release('original_book'),book=old/'book.sqlite',baseline=old/'baseline.sqlite',ledger=old/'orders.sqlite')
-    sources=ReplaySources(ReplayBridge(release('original_model')),value['quant_archive'],value['model_archive'])
+    historical_models=value.get('historical_models',[])
+    if type(historical_models) is not list or len(historical_models)>16:
+        raise ValueError('bounded historical releases required')
+    historical=[]
+    for item in historical_models:
+        source=pinned_release(item);bridge=ReplayBridge(source)
+        historical.append((source.digest,bridge))
+    sources=ReplaySources(ReplayBridge(release('original_model')),value['quant_archive'],
+        value['model_archive'],historical=tuple(historical))
     ledger=OrderLedger(state/'orders.sqlite');book=AccountBook(state/'book.sqlite')
     controls=ControlJournal(state/'controls.sqlite');baselines=RiskBaselineStore(state/'baselines.sqlite')
     decisions=DecisionJournal(state/'decisions.sqlite');repairs=RepairDecisionJournal(state/'repair-decisions.sqlite',clock=lambda:datetime.now(timezone.utc))

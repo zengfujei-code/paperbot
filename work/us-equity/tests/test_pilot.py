@@ -429,6 +429,11 @@ class PilotTests(unittest.TestCase):
         self.assertTrue(result['account_snapshot_current'])
         self.assertEqual(result['holdings'][0]['symbol'],'AAPL');self.assertEqual(result['holdings'][0]['quantity'],5)
         self.assertEqual(result['open_orders_count'],1);self.assertEqual(result['profit_usd'],0)
+        self.assertEqual(result['open_orders'][0]['symbol'],'AAPL')
+        self.assertEqual(result['open_orders'][0]['kind'],'stop')
+        self.assertEqual(result['open_orders'][0]['stop_price_usd'],145)
+        self.assertEqual(result['max_daily_entries'],5)
+        self.assertIsInstance(result['entries_used_today'],int)
 
     def coordinator(self,snapshots=lambda symbols:{},**inputs):
         p=self.f
@@ -557,6 +562,28 @@ class PilotTests(unittest.TestCase):
         c=self.coordinator(review_cursor=cursor)
         self.assertEqual(c._review_priority((buy_early,buy_late,hold)),buy_early)
         self.assertEqual(c._review_priority((buy_early,buy_late,sell_late,hold)),sell_late)
+
+    def test_verified_review_uses_the_pinned_source_router(self):
+        from paperbot_us.review_queue import ArchivePosition,ReviewReference
+        p=self.f
+        proof=p.source.read()
+        reference=ReviewReference(proof['model']['sequence'],proof['model']['record']['identity'],
+            proof['model']['record']['receipt']['action'],proof['quant']['record']['symbol'],
+            proof['model']['record']['generated_at'],proof['quant']['record']['bar_ends_at'],
+            proof['quant']['record']['entry_candidate'],proof['quant']['record']['exit_candidate'],True)
+        class Releases:
+            def __init__(self):self.calls=0
+            def review(self,*args,**kwargs):
+                self.calls+=1
+                return SimpleNamespace(read=lambda:proof)
+        releases=Releases()
+        c=self.coordinator()
+        c.sources=SimpleNamespace(review=releases.review,model_archive=p.d.sources.model_archive,
+            quant_archive=p.d.sources.quant_archive)
+        result=c._verified_review(reference,ArchivePosition(proof['model']['head']['sequence'],
+            proof['model']['head']['digest']))
+        self.assertEqual(result.read(),proof)
+        self.assertEqual(releases.calls,1)
 
     def test_advance_refuses_a_review_not_selected_from_the_bound_batch(self):
         from paperbot_us.review_queue import ArchivePosition,ReviewBatch,ReviewReference

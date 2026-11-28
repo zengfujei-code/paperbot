@@ -356,7 +356,10 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
         formal_strategy_accepted=False,system_status='试运行状态待核验',accounting_ok=False,
         equity_usd=None,cash_usd=None,profit_usd=None,return_pct=None,positions_count=None,open_orders_count=None,
         observed_at=None,observing_started_at=None,paper_started_at=None,details_ok=False,
-        holdings=[],recent_trades=[],holdings_limited=False,history_window_limited=False,
+        holdings=[],recent_trades=[],open_orders=[],holdings_limited=False,history_window_limited=False,
+        account_observed_at=None,reconciliation_status=None,reconciliation_findings=[],reasons=[],
+        review_cursor_sequence=None,review_head_sequence=None,review_backlog=None,
+        max_daily_entries=None,entries_used_today=None,entries_remaining_today=None,
         analysis=read_us_analysis(now=now),model=read_us_model(now=now),
         scan=dict(status='unavailable',as_of=None,pool_size=None,checked_count=None,candidate_count=None))
     def read(target):
@@ -388,12 +391,30 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
             trial_complete='模拟试运行期限已结束｜继续管理已有订单',orders_halted='已暂停下单',
             reconciliation_pending='账户或订单核验中',cycle_unavailable='本轮检查失败｜等待重试',
             authorization_unavailable='试运行授权待核验',continuity_unavailable='账本连续性待核验',
-            strategy_changed='策略版本待核验',whole_share_budget='整股价格超出试验额度')
+            strategy_changed='策略版本待核验',whole_share_budget='整股价格超出试验额度',
+            symbol_cooldown='同一股票处于冷却期｜继续观察',
+            review_cursor_uninitialized='模型复核游标待初始化',
+            review_cursor_unavailable='模型复核游标待核验',
+            review_queue_unavailable='模型复核队列待核验',
+            review_replay_unavailable='模型原始证据待核验')
         if status not in statuses:return result
         result.update(system_status=statuses[status],observed_at=generated,
             execution_enabled=value.get('execution_enabled') is True and status not in (
                 'authorization_unavailable','continuity_unavailable','strategy_changed','cycle_unavailable'),
             pilot_status=status)
+        def codes(name):
+            raw=value.get(name,[])
+            if not isinstance(raw,list) or len(raw)>32:return []
+            clean=[item for item in raw if isinstance(item,str)
+                and re.fullmatch(r'[a-z][a-z0-9_]{0,79}',item)]
+            return clean if len(clean)==len(raw) else []
+        result['reasons']=codes('reasons')
+        result['reconciliation_findings']=codes('reconciliation_findings')
+        if value.get('reconciliation_status') in ('reconciled','vetoed','unavailable','pending'):
+            result['reconciliation_status']=value['reconciliation_status']
+        account_at=_number(value.get('account_observed_at'))
+        if account_at is not None and 0<account_at<=now:
+            result['account_observed_at']=account_at
         started=_number(value.get('started_at'))
         if started is not None and 0<started<=generated:result.update(observing_started_at=started,paper_started_at=started)
         # Reuse the existing explicit financial/stock allowlist. This is the
@@ -408,6 +429,54 @@ def read_us_pilot(path: Path = US_PILOT_PATH, *, now: float | None = None) -> di
             and abs(numbers['profit_usd']/100-numbers['return_pct'])<.000001
             and abs(numbers['cash_usd']+sum(h['quantity']*h['reference_price_usd'] for h in details['holdings'])-numbers['equity_usd'])<.011)
         if good:result.update(numbers,accounting_ok=True,**details)
+        for name,limit,minimum in (('review_cursor_sequence',100000,0),
+                                   ('review_head_sequence',100000,0),
+                                   ('max_daily_entries',20,1),
+                                   ('entries_used_today',20,0)):
+            number=value.get(name)
+            if type(number) is int and minimum<=number<=limit:
+                result[name]=number
+        if type(value.get('review_backlog')) is bool:
+            result['review_backlog']=value['review_backlog']
+        if (result['max_daily_entries'] is not None and result['entries_used_today'] is not None
+                and result['entries_used_today']<=result['max_daily_entries']):
+            result['entries_remaining_today']=result['max_daily_entries']-result['entries_used_today']
+        def clean_orders(raw):
+            if not isinstance(raw,list) or len(raw)>20:return []
+            clean=[]
+            for row in raw:
+                if not isinstance(row,dict):return []
+                symbol=row.get('symbol')
+                quantity=_number(row.get('quantity'));filled=_number(row.get('filled_quantity'))
+                updated=_number(row.get('updated_at'));limit_price=_number(row.get('limit_price_usd'))
+                stop_price=_number(row.get('stop_price_usd'))
+                if (not isinstance(symbol,str) or not re.fullmatch(r'[A-Z][A-Z0-9.\-/]{0,19}',symbol)
+                        or row.get('side') not in ('buy','sell') or row.get('kind') not in ('limit','stop')
+                        or quantity is None or filled is None or updated is None
+                        or not 0<=filled<=quantity<=1000000 or not 0<updated<=now
+                        or (limit_price is not None and not 0<limit_price<=1000000)
+                        or (stop_price is not None and not 0<stop_price<=1000000)
+                        or (row['kind']=='stop' and stop_price is None)
+                        or not isinstance(row.get('status'),str)
+                        or not re.fullmatch(r'[a-z_]{1,32}',row['status'])
+                        or not isinstance(row.get('time_in_force'),str)
+                        or not re.fullmatch(r'[a-z]{1,16}',row['time_in_force'])):
+                    return []
+                clean.append(dict(symbol=symbol,side=row['side'],kind=row['kind'],
+                    quantity=quantity,filled_quantity=filled,status=row['status'],
+                    time_in_force=row['time_in_force'],limit_price_usd=limit_price,
+                    stop_price_usd=stop_price,updated_at=updated))
+            return clean
+        result['open_orders']=clean_orders(value.get('open_orders',[]))
+        if not result['open_orders'] and result['open_orders_count']:
+            try:
+                observer=read(path.with_name('status.json'))
+                if isinstance(observer.get('open_orders'),list):
+                    orders=clean_orders(observer['open_orders'])
+                    if len(orders)==result['open_orders_count']:
+                        result['open_orders']=orders
+            except (OSError,ValueError,TypeError,KeyError,OverflowError):
+                pass
         result['scan']=read_us_snapshot(US_STATUS_PATH,now=now,pilot_path=None)['scan']
         return result
     except (OSError,ValueError,TypeError,KeyError,OverflowError):return result
@@ -488,15 +557,16 @@ US_PAGE = r"""<!doctype html>
 <section class="stock-section"><h2>DeepSeek 复核</h2><p id="modelStatus" role="status">正在读取模型状态。</p><div id="modelList" class="stock-list">模型记录待更新。</div><p id="modelUpdated" class="muted">等待模型记录。</p><p class="muted">有新的有效行情时进行限额分析；休市停止定期调用。分析意见不代表预测或成交，风控保留否决权。</p></section>
 <section class="stock-section"><h2>当前持仓</h2><div id="holdingList" class="stock-list">正在读取持仓。</div><p id="holdingNote" class="muted">成本、参考现价及浮动盈亏来自模拟券商，供查看。</p></section>
 <section class="stock-section"><h2>最近买卖</h2><div id="tradeList" class="stock-list">正在读取成交记录。</div><p class="muted">显示最近 50 笔委托中的成交订单，最多 20 条；部分成交显示最近更新时间，不是逐笔撮合明细。</p></section>
+<section class="stock-section"><h2>保护与未结订单</h2><div id="orderList" class="stock-list">未结订单待更新。</div><p class="muted">止损单保持有效时，状态显示为待成交并不代表系统卡住。</p></section>
 <p id="quality" class="notice">盈亏仅在账户记录通过核验后显示。</p><footer><span id="updated">等待首次更新</span><a href="/">查看 BTC 100 USDT 实验</a></footer></main>
 <script>
 const $=id=>document.getElementById(id),money=n=>typeof n==='number'&&Number.isFinite(n)?n.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2}):'—',date=n=>typeof n==='number'?new Date(n*1000).toLocaleString('zh-CN'):'—';
-function clearMetrics(){for(const id of ['equity','profit','return','cash','positions','orders'])$(id).textContent='—';$('profit').className='unavailable';$('return').className='unavailable';$('holdingList').textContent='持仓状态待更新。';$('tradeList').textContent='成交记录待更新。';$('analysisList').textContent='分析记录待更新。';$('engineStatus').textContent='分析状态待更新。';$('analysisUpdated').textContent='等待连接恢复。';$('modelList').textContent='模型记录待更新。';$('modelStatus').textContent='模型状态待更新。';$('modelUpdated').textContent='等待连接恢复。'}
+function clearMetrics(){for(const id of ['equity','profit','return','cash','positions','orders'])$(id).textContent='—';$('profit').className='unavailable';$('return').className='unavailable';$('holdingList').textContent='持仓状态待更新。';$('tradeList').textContent='成交记录待更新。';$('orderList').textContent='未结订单待更新。';$('analysisList').textContent='分析记录待更新。';$('engineStatus').textContent='分析状态待更新。';$('analysisUpdated').textContent='等待连接恢复。';$('modelList').textContent='模型记录待更新。';$('modelStatus').textContent='模型状态待更新。';$('modelUpdated').textContent='等待连接恢复。'}
 function paintAnalysis(a){if(!a||a.status==='unavailable')return;$('engineStatus').textContent=a.status==='market_closed'?'美股休市，服务保持在线。':'量化分析服务运行中，实际执行另行核验。';const reasons={insufficient_bars:'完整行情数量不足，等待指标预热。',input_unavailable:'本轮行情读取失败，等待重试。',invalid_or_stale_bars:'行情缺失或过期，已阻止使用。'};$('analysisList').textContent=(a.decisions||[]).map(d=>{if(!d.features)return d.symbol+'  ·  观望\n'+(reasons[d.reason]||'输入待核验。');const f=d.features,signal=d.entry_candidate?'满足入场规则':d.exit_candidate?'满足退出规则（需有持仓）':'继续观望';return d.symbol+'  ·  '+signal+'\nSMA '+money(f.sma_fast_usd)+' / '+money(f.sma_slow_usd)+'  ·  RSI '+money(f.rsi_sma)+'\n动量 '+money(f.momentum_fraction*100)+'%  ·  15 分钟波动率 '+money(f.volatility_15m_fraction*100)+'%\n量化候选仅供参考；实际动作见运行状态。\n分析时间 '+date(d.generated_at)}).join('\n\n')||(a.status==='market_closed'?'等待下一个正常交易时段。':'本批暂无可进入指标分析的候选。');$('analysisUpdated').textContent='服务最近检查：'+date(a.generated_at)+' · 观察规则不会冒充已成交订单。'}
 function paintModel(m){if(!m||m.status==='unavailable')return;const states={reviewed:'已收到并留档 DeepSeek 分析。',waiting_for_new_bar:'等待新的有效行情，避免重复调用。',market_closed:'美股休市，定期模型调用已暂停。',input_unavailable:'行情不足或过期，暂不请求模型。',rate_limited:'已达到本时段调用限制，稍后继续。',budget_exhausted:'今日调用额度已用完，下一天恢复。',model_unavailable:'本次模型响应未通过核验，保持观望。'};$('modelStatus').textContent=states[m.status]||'模型状态待更新。';$('modelList').textContent=(m.decisions||[]).map(r=>r.symbol+'  ·  '+(r.current_at_display?'收盘行情复核':'历史复核')+'  ·  '+({buy:'偏向买入',sell:'偏向卖出',hold:'观望'}[r.action]||'观望')+'\n'+r.reason+'\n行情截至 '+date(r.bar_ends_at)+'  ·  复核时间 '+date(r.reviewed_at)+'\n最终观望：'+(r.vetoes.includes('model_outside_candidate')?'模型意见与量化候选不一致。':'历史辅助意见，实际动作以风控及执行记录为准。')).join('\n\n')||'暂无通过核验的模型复核记录。';$('modelUpdated').textContent='今日已占用 '+m.attempts_today+' / '+m.daily_limit+' 次调用额度 · 最近检查 '+date(m.generated_at)}
 function paintStocks(d){if(!d.details_ok)return;$('positions').textContent=d.positions_count+' 只';$('orders').textContent=d.open_orders_count+' 笔';$('holdingList').textContent=d.holdings.length?d.holdings.map(h=>h.symbol+'  ·  '+h.quantity+' 股\n成本 '+money(h.average_cost_usd)+'  /  参考现价 '+money(h.reference_price_usd)+' 美元\n参考浮动盈亏 '+(h.unrealized_usd>0?'+':'')+money(h.unrealized_usd)+' 美元').join('\n\n'):'暂无持仓。';$('holdingNote').textContent=(d.holdings_limited?'仅显示前 20 只持仓。':'')+'成本、参考现价及浮动盈亏来自模拟券商，不作为下单报价。';$('tradeList').textContent=d.recent_trades.length?d.recent_trades.map(t=>(t.side==='buy'?'买入 ':'卖出 ')+t.symbol+'  ·  已成交 '+t.quantity+' 股\n均价 '+money(t.average_price_usd)+' 美元  ·  '+(t.status==='filled'?'全部成交':'部分成交')+'\n'+(t.time_kind==='filled_at'?'成交时间 ':'更新时间 ')+date(t.reported_at)).join('\n\n'):'最近 50 笔委托中暂无成交记录。'}
 function paint(d){clearMetrics();$('state').textContent=d.system_status||'状态暂时不可用';if(d.accounting_ok){$('equity').textContent=money(d.equity_usd);$('cash').textContent=money(d.cash_usd)+' 美元';$('profit').textContent=(d.profit_usd>0?'+':'')+money(d.profit_usd);$('return').textContent=(d.return_pct>0?'+':'')+money(d.return_pct)+'%';for(const [id,n] of [['profit',d.profit_usd],['return',d.return_pct]])$(id).className=n>0?'positive':n<0?'negative':'';$('positions').textContent=d.positions_count+' 只';$('orders').textContent=d.open_orders_count+' 笔'}paintStocks(d);paintAnalysis(d.analysis);paintModel(d.model);const s=d.scan||{};$('pool').textContent=Number.isInteger(s.pool_size)?s.pool_size.toLocaleString('zh-CN')+' 只':'—';$('candidates').textContent=Number.isInteger(s.candidate_count)?s.candidate_count+' 只':'—';$('activity').textContent=s.status==='ok'?'正在分批扫描行情，记录筛选结果。':s.status==='market_closed'?'美股当前休市，继续观察账户和运行状态。':'行情待更新，暂不生成交易信号。';$('started').textContent=date(d.observing_started_at);$('quality').textContent=d.accounting_ok?'账户已核验。当前为虚拟资金，尚未产生本项目的美股成交。':'账户或记录暂未通过核验，盈亏待确认。';$('updated').textContent='最近记录：'+date(d.observed_at)+' · 每 10 秒刷新'}
-function paintPilot(d){if(d.phase!=='experimental_pilot')return;$('started').textContent=date(d.paper_started_at);$('activity').textContent=d.system_status||'试运行状态待更新';$('quality').textContent=d.accounting_ok?'纯模拟试运行。上方为最近一次已对账的资金和持仓；策略绩效尚未通过正式验收。':'试运行中的账户或订单待对账，暂不显示盈亏。';$('updated').textContent='最近执行检查：'+date(d.observed_at)+' · 网页每 10 秒刷新';}
+function paintPilot(d){if(d.phase!=='experimental_pilot')return;$('started').textContent=date(d.paper_started_at);$('activity').textContent=d.system_status||'试运行状态待更新';const findings=(d.reconciliation_findings||[]).join('、');$('quality').textContent=(d.accounting_ok?'纯模拟试运行。资金和持仓来自最近一次对账。':'试运行中的账户或订单待对账，暂不显示未经核验的盈亏。')+(findings?' 当前核验原因：'+findings+'。':'')+(Number.isInteger(d.entries_remaining_today)?' 今日模拟入场余额 '+d.entries_remaining_today+' / '+d.max_daily_entries+' 次。':'');$('orderList').textContent=(d.open_orders||[]).length?d.open_orders.map(o=>(o.side==='sell'?'卖出':'买入')+' '+o.symbol+' · '+(o.kind==='stop'?'止损':'限价')+'\n数量 '+o.quantity+' 股 · 已成交 '+o.filled_quantity+' 股\n'+(o.kind==='stop'?'触发价 '+money(o.stop_price_usd):'限价 '+money(o.limit_price_usd))+' 美元 · '+o.status+'\n更新时间 '+date(o.updated_at)).join('\n\n'):'当前没有未结订单。';$('updated').textContent='最近执行检查：'+date(d.observed_at)+(Number.isInteger(d.review_head_sequence)?' · 模型复核游标 '+d.review_cursor_sequence+' / '+d.review_head_sequence:'')+' · 网页每 10 秒刷新';}
 async function refresh(){try{const r=await fetch('/api/us/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error('unavailable');const d=await r.json();paint(d);paintPilot(d)}catch(e){clearMetrics();$('state').textContent='连接中断，状态待更新';$('quality').textContent='暂时无法取得新记录，已隐藏旧的资金数字。';$('pool').textContent='—';$('candidates').textContent='—';$('activity').textContent='等待连接恢复。'}}refresh();setInterval(refresh,10000);
 </script></body></html>"""
 

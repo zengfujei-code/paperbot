@@ -55,6 +55,19 @@ def recent_same_symbol_entry(records,*,symbol,now):
         for record in records)
 
 
+def pending_order_projection(records):
+    """Expose current non-terminal orders without account or broker identifiers."""
+    from .native_reconciler import _expected
+    terminal={'filled','canceled','expired','rejected','held'}
+    active=[order for order in _expected(records).values() if order['status'] not in terminal]
+    return [dict(symbol=order['symbol'],side=order['side'],kind=order['kind'],
+        quantity=order['quantity'],filled_quantity=order['filled_quantity'],status=order['status'],
+        time_in_force=order['tif'],limit_price_usd=float(order['limit']) if order['limit'] is not None else None,
+        stop_price_usd=float(order['stop']) if order['stop'] is not None else None,
+        updated_at=order['updated'].timestamp())
+        for order in sorted(active,key=lambda value:value['updated'],reverse=True)[:20]]
+
+
 class PilotAuthorization:
     def __init__(self,path,expected_sha256):
         self.path=Path(path).absolute();_identity(expected_sha256);self.digest=expected_sha256
@@ -129,7 +142,7 @@ class PilotCoordinator:
         r=book.receipt.result;a=book.account
         costs={p.symbol:p.average_cost_usd for p in r.inventory}
         records=self.ledger.all_orders();orders=_expected(records)
-        open_count=sum(o['status'] not in ('filled','canceled','expired','rejected','held') for o in orders.values())
+        open_orders=pending_order_projection(records);open_count=len(open_orders)
         trades=[]
         for o in orders.values():
             if o['filled_quantity']:
@@ -154,6 +167,7 @@ class PilotCoordinator:
             holdings=[dict(symbol=p.symbol,quantity=p.quantity,average_cost_usd=float(costs[p.symbol]),
                 reference_price_usd=float(p.reference_price_usd),unrealized_usd=float(
                 p.market_value_usd-costs[p.symbol]*p.quantity)) for p in a.positions][:20],
+            open_orders=open_orders,
             recent_trades=sorted(trades,key=lambda t:t['reported_at'],reverse=True)[:20])
 
     def _latest_reconciled_account(self, now, max_age=600):
@@ -171,10 +185,16 @@ class PilotCoordinator:
             generated_at=now.timestamp(),status=status,action=action,symbol=symbol,reasons=list(reasons),
             execution_enabled=True,formal_strategy_accepted=False,live_authorized=False,
             accounting_ok=False,cash_usd=None,equity_usd=None,profit_usd=None,return_pct=None,
-            positions_count=None,open_orders_count=None,holdings=[],recent_trades=[],
+            positions_count=None,open_orders_count=None,holdings=[],recent_trades=[],open_orders=[],
             entries_paused=None,orders_halted=None,started_at=None,
             max_daily_entries=self.policy.policy.max_daily_entries)
         try:
+            records=self.ledger.all_orders()
+            day=now.astimezone(ZoneInfo('America/New_York')).date()
+            report['open_orders']=pending_order_projection(records)
+            report['entries_used_today']=sum(record.get('native_entry') is not None
+                and utc_time(record['created_at']).astimezone(ZoneInfo('America/New_York')).date()==day
+                for record in records)
             c=self.controls.read(now=now);report.update(entries_paused=c.pause_entries,orders_halted=c.halt_orders)
             approval=self.authorization.verify(policy=self.policy,limits=self.limits,now=now,allow_expired=True)
             report['started_at']=utc_time(approval['approved_at']).timestamp()
@@ -284,7 +304,7 @@ class PilotCoordinator:
             # A synthetic fixture may contain several valid review identities for
             # one source bar. The pinned verifier selects by identity and still
             # rechecks every archive record and the current model head.
-            evidence=self.sources.bridge.review(self.sources.model_archive,reference.identity,
+            evidence=self.sources.review(self.sources.model_archive,reference.identity,
                 source_archive=self.sources.quant_archive,expected_model_head=head.witness())
             proof=evidence.read()
             quant=proof['quant']['record'];model=proof['model']['record']

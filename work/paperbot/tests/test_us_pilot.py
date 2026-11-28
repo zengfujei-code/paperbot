@@ -39,5 +39,23 @@ class PilotDashboardTests(unittest.TestCase):
         r=read_us_snapshot(self.path.with_name('status.json'),pilot_path=self.path,now=self.now)
         self.assertFalse(r['accounting_ok']);self.assertIsNone(r['profit_usd'])
 
+    def test_reconciliation_reason_protection_order_and_review_cursor_are_public(self):
+        self.value.update(status='reconciliation_pending',
+            reasons=['native_protection_out_of_session_exposure'],
+            reconciliation_status='vetoed',
+            reconciliation_findings=['native_protection_out_of_session_exposure'],
+            open_orders=[dict(symbol='TIMB',side='sell',kind='stop',quantity=42,
+                filled_quantity=0,status='new',time_in_force='gtc',limit_price_usd=None,
+                stop_price_usd=17.35,updated_at=self.now-30)],
+            review_cursor_sequence=1634,review_head_sequence=1634,review_backlog=False,
+            max_daily_entries=8,entries_used_today=1)
+        r=self.read()
+        self.assertEqual(r['pilot_status'],'reconciliation_pending')
+        self.assertEqual(r['reconciliation_findings'],['native_protection_out_of_session_exposure'])
+        self.assertEqual(r['open_orders'][0]['stop_price_usd'],17.35)
+        self.assertEqual(r['review_cursor_sequence'],1634)
+        self.assertEqual(r['max_daily_entries'],8)
+        self.assertEqual(r['entries_remaining_today'],7)
+
 
 if __name__=='__main__':unittest.main()
