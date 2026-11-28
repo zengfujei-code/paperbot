@@ -6,21 +6,21 @@ Last verified: 2026-11-28 Asia/Shanghai
 
 | Component | Release or fixed source |
 |---|---|
-| Pilot runtime | `/opt/ai-papertrade/us-pilot/releases/pilot-runtime-275ee27` |
-| Observer runtime | `/opt/ai-papertrade/us-pilot/releases/pilot-runtime-275ee27` |
-| Shadow and model runtime | `/opt/ai-papertrade/us-pilot/releases/pilot-runtime-ab282cd` |
+| Pilot runtime | `/opt/ai-papertrade/us-pilot/releases/pilot-runtime-batchreviews-20261128` |
+| Dashboard runtime | `/opt/ai-papertrade/us-dashboard/releases/dashboard-20261128-protected-offsession` |
+| Shadow and model runtime | `/opt/ai-papertrade/us-monitor/releases/pinned-source-192dd63` |
 | Pinned source | `/opt/ai-papertrade/us-monitor/releases/pinned-source-192dd63` |
-| Pilot configuration | `/opt/ai-papertrade/us-pilot/config-20261128-aligned-192dd63.json` |
-| Pilot config SHA256 | `d7ba51b21eadee01188b4533221a0c4088c99136f914a89db91491a9be49c0a1` |
+| Pilot configuration | `/opt/ai-papertrade/us-pilot/config-20261128-24a2907b.json` |
+| Pilot config SHA256 | `388972cd0ae1ef6741e3f77479570fbcca6348451c9ab50879295ff8024d988a` |
 | Public status | `http://47.119.129.255/us` |
 | Public API | `http://47.119.129.255/api/us/status` |
 
-The pilot source includes commits `275ee27` and `09228e2`; the latter adds the
-exact current risk-baseline fingerprint to the replay allowlist. The deployed
-public dashboard source is commit `ae59df3`. The runtime archive SHA256 is
-`2cbf9e6968a18772f9a76e6e3cd38f3f125ce3f87049091a6f97c72681c3a4a6`.
+The pilot source includes replay routing, reconciliation freshness, protected
+off-session stops, incremental ledger verification, the current risk-history
+fingerprint, and bounded safe-review batches. The runtime archive SHA256 is
+`c4ed470910368c140ed504ee752dd2611dcd81fce6b817d2e4074bbf59af769d`.
 The pinned source manifest SHA256 is
-`bdaa08e940b8c12e6023b9658f4e14d3f89216de114ed5c4dbbeb56b09000700`.
+`f94c295b54bf5d13239b5d89ced1004db01935d2fe8d264d46f48629db60198d`.
 
 ## Verified state
 
@@ -29,10 +29,15 @@ The pinned source manifest SHA256 is
 - Shadow, DeepSeek model, scanner, account observer, follow-up research,
   public dashboard, personal dashboard, and personal quote services are active.
 - DeepSeek limits are 500 attempts per day and 60 per hour.
-- Existing quant and model records replay under the pinned source.
-- Windows full suite passes 760 tests.
-- The server suite for `275ee27` passes 759 tests; the added exact-baseline
-  regression passes separately after deployment.
+- Existing quant and model records replay under the pinned source, including
+  the latest reviewed candidate.
+- Windows and Ubuntu full suites each pass 776 tests.
+- A pilot cycle consumes at most four verified reviews, continuing only through
+  safe outcomes such as hold, stale input, cooldown, and duplicates. Any order
+  attempt, veto, missing quote, or operator-control change stops the batch.
+- The legacy R2 receipts, feature-pipeline, and outcomes timers are temporarily
+  stopped because that collection window is closed; the successor timers remain
+  scheduled.
 - The public API exposes no account identifiers, order identifiers, API keys,
   secrets, tokens, or passwords.
 - The public API explicitly reports `live_authorized=false`.
@@ -57,9 +62,10 @@ values match exactly; stale or unreconciled observations remain fail-closed.
 
 ## Market-session behavior
 
-The market is closed at the time of this status. The pilot correctly reports
-`reconciliation_pending` with reason
-`native_protection_out_of_session_exposure`; `execution_enabled` is false.
+The market is closed at the time of this status. The pilot reports
+`market_closed`, `accounting_ok=true`, `reconciliation_status=reconciled`, and
+`execution_enabled=false`. The live GTC stop is classified as
+`protected_out_of_session`.
 The next regular US session begins at approximately 2026-11-30 22:30
 Asia/Shanghai.
 
@@ -71,12 +77,12 @@ sell stop.
 
 ## Rollback
 
-The preceding account-projection runtime is
-`/opt/ai-papertrade/us-pilot/releases/pilot-runtime-ab282cd`. The current
-highest-priority systemd drop-in is
-`/etc/systemd/system/paperbot-us-pilot.service.d/zzzz-observer-projection.conf`.
-The original `risk_baselines.py` is preserved next to it with the suffix
-`.pre-09228e2`.
+The preceding verified runtime is
+`/opt/ai-papertrade/us-pilot/releases/pilot-runtime-iocache-20261128`. The
+current highest-priority systemd drop-in is
+`/etc/systemd/system/paperbot-us-pilot.service.d/zzzzzzzzzzzz-batchreviews-20261128.conf`.
+Configuration and pinned-source backups with the `.pre-reviewfix` suffix remain
+on the server.
 
 To roll back, change the highest-priority `WorkingDirectory`, `ExecStart`, and
 configuration drop-in for `paperbot-us-pilot.service`, then run:
