@@ -25,6 +25,7 @@ US_STATUS_PATH = Path(os.getenv("DASHBOARD_US_STATUS_PATH", "/data/us/status.jso
 US_PILOT_PATH = US_STATUS_PATH.with_name('pilot.json')
 US_ANALYSIS_PATH = Path(os.getenv("DASHBOARD_US_ANALYSIS_PATH", "/data/us/analysis.json"))
 US_MODEL_PATH = Path(os.getenv("DASHBOARD_US_MODEL_PATH", "/data/us/model.json"))
+CNETF_ORIGIN = os.getenv("DASHBOARD_CNETF_ORIGIN", "http://172.18.0.1:17810")
 
 
 def _load_json(path: Path, fallback: dict[str, Any]) -> dict[str, Any]:
@@ -631,7 +632,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _cnetf_relay(self) -> None:
+        """Read-only relay to the independent cn-etf-quant status server.
+
+        Adds no fields of its own and never falls back to cached content;
+        an unreachable origin is disclosed as 503.
+        """
+        import urllib.request
+        suffix = "/api/cnetf/status" if self.path.startswith("/api/cnetf") else "/cnetf"
+        try:
+            with urllib.request.urlopen(CNETF_ORIGIN + suffix, timeout=3) as origin:
+                body = origin.read()
+                content_type = origin.headers.get("Content-Type", "application/json")
+        except Exception:
+            self._send(503, "application/json; charset=utf-8",
+                       b'{"error":"cnetf_status_unavailable"}')
+            return
+        self._send(200, content_type, body)
+
     def do_GET(self) -> None:
+        if self.path in ("/cnetf", "/cnetf/", "/api/cnetf/status"):
+            self._cnetf_relay()
+            return
         if self.path in ('/us','/us/'):
             self._send(200,"text/html; charset=utf-8",US_PAGE.encode('utf-8'))
         elif self.path=='/api/us/status':

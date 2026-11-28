@@ -186,6 +186,44 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(sent[0][0],503)
         self.assertNotIn('Infinity',sent[0][2].decode())
 
+    def test_cnetf_routes_relay_origin_and_disclose_outage(self):
+        from dashboard import Handler
+        handler = object.__new__(Handler)
+        sent = []
+        handler._send = lambda *args: sent.append(args)
+
+        class FakeOrigin:
+            def __init__(self, body, content_type):
+                self.body = body
+                self.headers = {"Content-Type": content_type}
+
+            def read(self):
+                return self.body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        html = b"<html>cn</html>"
+        with patch("dashboard.CNETF_ORIGIN", "http://origin.test"), \
+                patch("urllib.request.urlopen",
+                      return_value=FakeOrigin(html, "text/html; charset=utf-8")):
+            handler.path = "/cnetf/"
+            handler._cnetf_relay()
+        self.assertEqual(sent[0][0], 200)
+        self.assertEqual(sent[0][1], "text/html; charset=utf-8")
+        self.assertEqual(sent[0][2], html)
+
+        with patch("dashboard.CNETF_ORIGIN", "http://origin.test"), \
+                patch("urllib.request.urlopen", side_effect=OSError("down")):
+            handler.path = "/api/cnetf/status"
+            handler._cnetf_relay()
+        self.assertEqual(sent[1][0], 503)
+        self.assertEqual(sent[1][1], "application/json; charset=utf-8")
+        self.assertEqual(sent[1][2], b'{"error":"cnetf_status_unavailable"}')
+
     def test_personal_mode_accepts_service_command_and_rejects_public_bind(self):
         dashboard = Path(__file__).resolve().parents[1] / 'dashboard.py'
         command = [sys.executable, str(dashboard), '--personal', '--host', '127.0.0.1', '--port', '0']
