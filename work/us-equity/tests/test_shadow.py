@@ -81,10 +81,10 @@ class ShadowTests(unittest.TestCase):
 
     def test_recent_batches_are_combined_with_a_limit_and_per_symbol_provenance(self):
         self.now += timedelta(seconds=25)
-        new_batch = self.append_scan(tuple('T'+letter for letter in 'ABCDEFGHIJKL'))
+        new_batch = self.append_scan(tuple('T'+letter for letter in 'ABCDEFGHIJKLMNOPQRSTUVWXY'))
         result = self.run_once()
         symbols = {row['symbol'] for row in result['decisions']}
-        self.assertEqual(len(symbols), 12)
+        self.assertEqual(len(symbols), 24)
         self.assertTrue({'AAPL','MSFT','SPY','TA'} <= symbols)
         with closing(sqlite3.connect(self.root/'decisions.sqlite')) as db:
             rows = [json.loads(raw) for (raw,) in db.execute('SELECT payload FROM observations')]

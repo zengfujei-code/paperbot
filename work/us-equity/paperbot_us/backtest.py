@@ -52,10 +52,10 @@ class CostModel:
 class ReferencePolicy:
     spec: IndicatorSpec=field(default_factory=IndicatorSpec)
     entry_rsi_min: float=45
-    entry_rsi_max: float=75
-    exit_rsi: float=85
-    min_volume_ratio: float=1
-    max_volatility_fraction: float=0.03
+    entry_rsi_max: float=80
+    exit_rsi: float=80
+    min_volume_ratio: float=0.9
+    max_volatility_fraction: float=0.035
     max_position_fraction: float=0.1
     max_participation: float=0.01
 

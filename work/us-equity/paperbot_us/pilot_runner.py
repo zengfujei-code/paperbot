@@ -115,7 +115,7 @@ def _next_check_delay(status, *, calendar, started_at, finished_at, cycle_second
     # receipt, such as evaluating quotes, does not belong in this estimate.
     if account_seconds is None or not 0 <= account_seconds <= cycle_seconds:
         account_seconds = cycle_seconds
-    return min(retry_delay or 180,max(5,remaining_to_close-15-account_seconds))
+    return min(retry_delay or 90,max(5,remaining_to_close-15-account_seconds))
 
 
 def once(value):

@@ -71,7 +71,7 @@ class RiskTests(unittest.TestCase):
         position=self.Position('AAPL',4,'150',self.now)
         account=replace(self.portfolio,cash_usd='9400',positions=(position,))
         self.assertIn('symbol_exposure_limit',self.assess(portfolio=account).violations)
-        pending=self.Pending('b'*64,'MSFT','buy',12,'150')
+        pending=self.Pending('b'*64,'MSFT','buy',24,'150')
         account=replace(self.portfolio,pending_orders=(pending,))
         self.assertIn('portfolio_exposure_limit',self.assess(portfolio=account).violations)
 

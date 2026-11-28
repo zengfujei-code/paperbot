@@ -45,6 +45,9 @@ LEGACY_CODE_SHA256=frozenset({
     # Exact epoch observed in the current paper account before this source
     # alignment. Unknown fingerprints remain rejected.
     'd228c55066138418c8690f2a26bc8304ab77ddd21be2e567023d400c31194380',
+    # Bounded interval after the pinned review bridge and before the durable
+    # observer projection. Its state transitions are fully replayed below.
+    '7ed5875902046426dbf20563d0783f8a4ced44e4474280ca7e11ce3f752aec6c',
 })
 
 

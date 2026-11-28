@@ -46,6 +46,15 @@ def account_loss_trigger(*,day_start_equity_usd,high_water_equity_usd,equity,lim
         or high_water_equity_usd-equity>=limits.max_drawdown_usd)
 
 
+def recent_same_symbol_entry(records,*,symbol,now):
+    """Return whether an owned native entry for this symbol is still cooling down."""
+    now=utc_time(now)
+    return any(record.get('native_entry') is not None
+        and record['intent']['symbol']==symbol
+        and timedelta(0)<=now-utc_time(record['created_at'])<timedelta(minutes=120)
+        for record in records)
+
+
 class PilotAuthorization:
     def __init__(self,path,expected_sha256):
         self.path=Path(path).absolute();_identity(expected_sha256);self.digest=expected_sha256
@@ -178,7 +187,8 @@ class PilotCoordinator:
             report['execution_enabled']=authorized and status not in (
                 'market_closed','waiting_for_model','observing_signal','daily_entry_limit',
                 'reconciliation_pending','inputs_unavailable','trial_complete','orders_halted',
-                'entry_not_sent','risk_veto','signal_already_processed','whole_share_budget')
+                'entry_not_sent','risk_veto','signal_already_processed','whole_share_budget',
+                'symbol_cooldown')
             report['execution_authorized']=authorized
             if cycle is not None:
                 book=self.book.snapshot()
@@ -581,7 +591,12 @@ class PilotCoordinator:
             failed=self._advance_verified_review(review,batch)
             if failed is not None:return self._report(failed,cycle=cycle)
             return self._report('daily_entry_limit',symbol=symbol,cycle=cycle)
-        identity=_hash(_json(['paper-pilot-entry-v1',symbol,q['bar_ends_at'],strategy_digest(source)]))
+        if recent_same_symbol_entry(records,symbol=symbol,now=now):
+            failed=self._advance_verified_review(review,batch)
+            if failed is not None:return self._report(failed,cycle=cycle)
+            return self._report('symbol_cooldown',symbol=symbol,cycle=cycle)
+        identity=_hash(_json(['paper-pilot-entry-v2',symbol,q['bar_ends_at'],strategy_digest(source),
+            source.read()['model']['digest']]))
         if any(r['intent_id']==identity for r in self.ledger.all_orders()):
             failed=self._advance_verified_review(review,batch)
             if failed is not None:return self._report(failed,cycle=cycle)

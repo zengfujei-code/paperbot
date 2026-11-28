@@ -44,7 +44,7 @@ class PilotScheduleTests(unittest.TestCase):
 
     def test_observation_started_before_open_gets_an_immediate_followup(self):
         self.assertEqual(self.delay('reconciliation_pending', self.open+timedelta(seconds=3), 8), 5)
-        self.assertEqual(self.delay('observing_signal', self.open+timedelta(seconds=18), 8), 180)
+        self.assertEqual(self.delay('observing_signal', self.open+timedelta(seconds=18), 8), 90)
 
     def test_unavailable_account_snapshot_retries_without_skipping_the_open(self):
         status = 'reconciliation_pending'
@@ -63,8 +63,8 @@ class PilotScheduleTests(unittest.TestCase):
         self.assertEqual(wait, 36)
         self.assertEqual(90-wait-39, 15)
         self.assertEqual(self.delay('cycle_unavailable', self.close-timedelta(seconds=126), 32), 79)
-        self.assertEqual(self.delay('observing_signal', self.close-timedelta(seconds=250), 90), 145)
-        self.assertEqual(self.delay('observing_signal', self.close-timedelta(seconds=1000), 32), 180)
+        self.assertEqual(self.delay('observing_signal', self.close-timedelta(seconds=250), 90), 90)
+        self.assertEqual(self.delay('observing_signal', self.close-timedelta(seconds=1000), 32), 90)
         self.assertEqual(self.delay('observing_signal', self.close-timedelta(seconds=10), 32), 15)
         self.assertEqual(self.delay('market_closed', self.close+timedelta(seconds=30), 32), 900)
         self.assertEqual(self.delay('entry_submitted', self.close+timedelta(seconds=30), 32), 5)
@@ -378,6 +378,44 @@ class PilotTests(unittest.TestCase):
         report=c._report('observing_signal',cycle=p.cycle)
         # A changed ledger invalidates the old cycle; use a fresh fixture's
         # proven current cycle to check displayed account arithmetic separately.
+
+    def test_recent_same_symbol_entry_waits_for_two_hour_cooldown(self):
+        p=self.f;posts=[];original=p.n.broker._transport
+        def transport(method,url,headers,body):
+            if method!='POST':return original(method,url,headers,body)
+            posts.append(body)
+            parent,child=deepcopy(p.n.f.parent),deepcopy(p.n.f.child)
+            common=dict(symbol=body['symbol'],qty=body['qty'],filled_qty='0',filled_avg_price=None,
+                filled_at=None,created_at=self.now.isoformat(),updated_at=self.now.isoformat(),
+                time_in_force=body['time_in_force'])
+            parent.update(**common,id='00000000-0000-4000-8000-000000000071',status='new',
+                limit_price=body['limit_price'],client_order_id=body['client_order_id'])
+            child.update(**common,id='00000000-0000-4000-8000-000000000072',status='held',
+                stop_price=body['stop_loss']['stop_price'],group_id=parent['id'])
+            parent['legs']=[child];return HttpReply(201,parent)
+        p.n.broker._transport=transport
+        def quotes(symbols):
+            return {s:SimpleNamespace(bid=150 if s=='AAPL' else 101.84,
+                ask=150.1 if s=='AAPL' else 101.85,price=150.05 if s=='AAPL' else 101.85,
+                quote_at=self.now,trade_at=self.now,received_at=self.now) for s in symbols}
+        c=self.m.PilotCoordinator(broker=p.n.broker,ledger=p.ledger,book=p.f.book,
+            baselines=p.f.baselines,controls=p.d.controls,decisions=p.d.store,repair_decisions=None,
+            reconciler=p.n.reconciler,policy=self.policy,authorization=self.approval,continuity=lambda:None,
+            sources=p.d.sources,calendar=p.f.calendar,limits=p.limits,snapshots=quotes,
+            review_cursor=self.pending_review_cursor(),
+            quote_reader=lambda symbols:{s:Quote(s,'150','150.1',self.now,self.now) for s in symbols},
+            clock=lambda:self.now)
+        first=c.tick()
+        self.assertEqual(first['status'],'entry_submitted',first)
+        self.assertEqual(len(posts),1)
+        records=p.ledger.all_orders()
+        self.assertTrue(self.m.recent_same_symbol_entry(records,symbol='SPY',now=self.now))
+        self.assertTrue(self.m.recent_same_symbol_entry(records,symbol='SPY',
+            now=self.now+timedelta(minutes=119)))
+        self.assertFalse(self.m.recent_same_symbol_entry(records,symbol='SPY',
+            now=self.now+timedelta(minutes=120)))
+        self.assertFalse(self.m.recent_same_symbol_entry(records,symbol='AAPL',
+            now=self.now+timedelta(minutes=1)))
 
     def test_reconciled_projection_shows_actual_held_shares_and_book_profit(self):
         p=self.f

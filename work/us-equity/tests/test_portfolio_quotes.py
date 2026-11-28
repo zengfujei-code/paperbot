@@ -44,14 +44,14 @@ class PortfolioQuoteTests(unittest.TestCase):
             replace(self.portfolio, valuation_quotes=(quote, quote))
 
     def test_other_held_and_pending_prices_count_toward_gross_exposure(self):
-        held = Position('MSFT', 10, '200', self.now)
+        held = Position('MSFT', 14, '200', self.now)
         quote = Quote('MSFT', '249.9', '250', self.now, self.now)
         account = replace(self.portfolio, cash_usd=Decimal('8000'), positions=(held,), valuation_quotes=(quote,))
         result = self.assess(account)
         self.assertIn('portfolio_exposure_limit', result.violations)
-        self.assertEqual(result.gross_exposure_after_usd, Decimal('2650.1'))
+        self.assertEqual(result.gross_exposure_after_usd, Decimal('3650.1'))
         account = replace(self.portfolio, cash_usd=Decimal('10000'), positions=(),
-                          pending_orders=(PendingOrder('8' * 64, 'MSFT', 'buy', 10, '200'),), valuation_quotes=(quote,))
+                          pending_orders=(PendingOrder('8' * 64, 'MSFT', 'buy', 14, '200'),), valuation_quotes=(quote,))
         self.assertIn('portfolio_exposure_limit', self.assess(account).violations)
 
     def test_an_already_overweight_other_symbol_blocks_additional_entries(self):
