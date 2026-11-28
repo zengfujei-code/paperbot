@@ -35,6 +35,9 @@ The pinned source manifest SHA256 is
   the latest reviewed candidate.
 - All 288 distinct symbols in the latest 300 successful quant decisions replay
   under the DeepSeek service's pinned source; zero replay failures.
+- The latest four live DeepSeek reviews replay 4/4 through the production
+  router. A cursor simulation consumes all four and converges the cursor from
+  1630 to the current model head 1634 without skipping.
 - Windows and Ubuntu full suites each pass 776 tests.
 - A pilot cycle consumes at most four verified reviews, continuing only through
   safe outcomes such as hold, stale input, cooldown, and duplicates. Any order
